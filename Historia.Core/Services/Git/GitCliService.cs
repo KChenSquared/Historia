@@ -49,6 +49,10 @@ public sealed class GitCliService : IGitCliService
     /// on the thread that started it — a seam for tests that inspect the live process.</summary>
     internal Action<Process>? ProcessStarted { get; init; }
 
+    /// <summary>Where calls that are never killed (a started write) register while they run, so
+    /// closing the app can name and end one that hangs. Reads and killable calls are not tracked.</summary>
+    public IRunningGitWrites? RunningWrites { get; init; }
+
     public Task<GitCliResult> RunAsync(GitCliRequest request, CancellationToken ct = default)
         => RunAsync(request, progress: null, onStdoutLine: null, ct);
 
@@ -206,6 +210,9 @@ public sealed class GitCliService : IGitCliService
 
         var describe = $"git {string.Join(' ', request.Arguments)}";
         var cancelled = false;
+
+        // Declared after `process`, so it is removed from the list before the process is disposed.
+        using var tracked = neverKill ? RunningWrites?.Track(describe, process) : null;
 
         // Registered before any pipe work, so a stuck stdin write can be cancelled too.
         await using (linkedCts.Token.Register(() =>

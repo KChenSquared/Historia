@@ -257,15 +257,23 @@ public sealed class App : Application
         services.AddSingleton<IGitExecutableLocator, GitExecutableLocator>();
         services.AddSingleton<Historia.Services.Network.ISshHostResolver>(sp =>
             new Historia.Services.Network.SshHostResolver(sp.GetRequiredService<IGitExecutableLocator>()));
+        services.AddSingleton<IRunningGitWrites, RunningGitWrites>();
         if (FrameBench.Active)
         {
             // The benchmark repositories are read-only: refuse every git write or network call.
             services.AddSingleton<IGitCliService>(sp =>
-                new FrameBenchGitGuard(new GitCliService(sp.GetRequiredService<IGitExecutableLocator>())));
+                new FrameBenchGitGuard(new GitCliService(sp.GetRequiredService<IGitExecutableLocator>())
+                {
+                    RunningWrites = sp.GetRequiredService<IRunningGitWrites>(),
+                }));
         }
         else
         {
-            services.AddSingleton<IGitCliService, GitCliService>();
+            services.AddSingleton<IGitCliService>(sp =>
+                new GitCliService(sp.GetRequiredService<IGitExecutableLocator>())
+                {
+                    RunningWrites = sp.GetRequiredService<IRunningGitWrites>(),
+                });
         }
         services.AddSingleton<IBackgroundWorkGate, BackgroundWorkGate>();
         services.AddSingleton<Historia.Services.Graph.IGraphLayoutService, Historia.Services.Graph.GraphLayoutService>();

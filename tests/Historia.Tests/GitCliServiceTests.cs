@@ -11,6 +11,59 @@ public class GitCliServiceTests
         return new GitCliService(locator);
     }
 
+    private sealed class RecordingRunningWrites : IRunningGitWrites
+    {
+        public List<string> Tracked { get; } = [];
+        public int Disposed { get; private set; }
+
+        public IDisposable Track(string description, Process process)
+        {
+            Tracked.Add(description);
+            return new Registration(this);
+        }
+
+        public IReadOnlyList<RunningGitWrite> RunningLongerThan(TimeSpan threshold) => [];
+
+        public Task EndAsync(IReadOnlyList<RunningGitWrite> writes, TimeSpan wait) => Task.CompletedTask;
+
+        private sealed class Registration(RecordingRunningWrites owner) : IDisposable
+        {
+            public void Dispose() => owner.Disposed++;
+        }
+    }
+
+    [Fact]
+    public async Task A_call_inside_a_write_scope_is_tracked_and_a_read_is_not()
+    {
+        var locator = new GitExecutableLocator();
+        await locator.ResolveAsync(null);
+        var running = new RecordingRunningWrites();
+        var cli = new GitCliService(locator) { RunningWrites = running };
+
+        var read = await cli.RunAsync(new GitCliRequest { Arguments = ["version"], WorkingDirectory = Path.GetTempPath() });
+        Assert.True(read.IsSuccess, read.StandardError);
+        Assert.Empty(running.Tracked);
+
+        using (GitWriteScope.Enter())
+        {
+            var write = await cli.RunAsync(new GitCliRequest { Arguments = ["version"], WorkingDirectory = Path.GetTempPath() });
+            Assert.True(write.IsSuccess, write.StandardError);
+        }
+
+        Assert.Equal(["git version"], running.Tracked);
+        Assert.Equal(1, running.Disposed);
+
+        var neverKilled = await cli.RunAsync(new GitCliRequest
+        {
+            Arguments = ["version"],
+            WorkingDirectory = Path.GetTempPath(),
+            CancelPolicy = GitCliCancelPolicy.NeverAfterStart,
+        });
+        Assert.True(neverKilled.IsSuccess, neverKilled.StandardError);
+        Assert.Equal(["git version", "git version"], running.Tracked);
+        Assert.Equal(2, running.Disposed);
+    }
+
     [Fact]
     public async Task Arguments_with_spaces_and_unicode_are_passed_literally_not_shell_interpreted()
     {

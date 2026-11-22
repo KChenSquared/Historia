@@ -19,6 +19,7 @@ public class DestructiveConfirmationTests
         "Historia.Core/Services/UI/IDialogService.cs",
         "Historia.App/Platform/AvaloniaDialogService.cs",
         "Historia.Core/ViewModels/Actions/UnsavedWorkPrompt.cs", // the multi-remedy form IDialogService.ChooseAsync documents; this file is its one caller
+        "Historia.Core/ViewModels/Actions/LongRunningGitPrompt.cs", // the multi-remedy chooser that offers to end a running git write on close, under the same contract
     };
 
     private static readonly (Regex pattern, string what)[] Forbidden =
@@ -90,16 +91,20 @@ public class DestructiveConfirmationTests
         (new(@"RemoveStaleLocksAsync\s*\(", RegexOptions.Compiled), "RemoveStaleLocksAsync"),
         (new(@"\.DeleteAiServiceAsync\s*\(", RegexOptions.Compiled), "DeleteAiServiceAsync"),
         (new(@"_cmdrPath\.Apply\s*\(", RegexOptions.Compiled), "cmdr PATH Apply"),
+        (new(@"\.EndAsync\s*\(", RegexOptions.Compiled), "IRunningGitWrites EndAsync"),
         // Bounded lookahead (not a full parse) for the Force flag on the same statement, so a
         // plain push (no Force argument at all) never has to sit behind a confirm.
         (new(@"PushAsync\s*\([^;]{0,400}?Force", RegexOptions.Compiled | RegexOptions.Singleline), "force PushAsync"),
     };
 
-    /// <summary>Explicit, commented allowlist for a call site this scan would otherwise flag.
-    /// Empty today — every current call site above sits in a confirming method — kept as the
-    /// documented escape hatch, keyed by a short marker string unique to the
-    /// call site's surrounding text.</summary>
-    private static readonly string[] AllowlistMarkers = Array.Empty<string>();
+    /// <summary>Explicit, commented allowlist for a call site this scan would otherwise flag,
+    /// keyed by a short marker string unique to the call site's surrounding text.</summary>
+    private static readonly string[] AllowlistMarkers =
+    {
+        // Ending a running git write: the chooser with the warning icon, whose destructive option
+        // is the only way to the call, is the confirmation.
+        "chooser above is the confirmation",
+    };
 
     [Fact]
     public void Every_destructive_call_site_confirms_in_its_own_method()
