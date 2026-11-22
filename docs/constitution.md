@@ -90,12 +90,12 @@ crashes, the app just quietly reaches out. Everything below it is subordinate to
    reporting, no avatar lookups. Background polling and hosting-API calls run only while a
    profile with a connected token is the active per-repo selection; a repo with its **SSH Only**
    toggle on makes no non-SSH network call and falls closed rather than back to HTTPS.
-   **Auto-fetch** (§12.1) is the one sanctioned exception to "only what the user initiated": while
+   **Auto-fetch** (§12.5) is the one sanctioned exception to "only what the user initiated": while
    `AutoFetchEnabled` is on (default on) it periodically `git fetch`es every open repo over its
    configured transport, regardless of profile/token. Opening a repo with a remote is treated as
    the consent — by hand, or through `historia-cmdr` while external control is enabled (rule 27);
    the setting is the opt-out, and it must stay a single visible toggle that turns
-   *all* of it off — never a call that cannot be disabled. *(§I-5.5, §12.1, §13)*
+   *all* of it off — never a call that cannot be disabled. *(§I-5.5, §12.5, §13)*
 **0.3 — Three tiers, and only the third is negotiable.**
    - **Preinstalled platform — assume it.** Present on a stock Windows 11 machine: **Segoe UI**
      and the **Win32/DWM APIs**.
@@ -241,7 +241,9 @@ crashes, the app just quietly reaches out. Everything below it is subordinate to
 
 ## Secrets
 
-22. **Secrets live in Windows Credential Manager.** `profiles.json` stores reference keys;
+22. **Secrets live in the operating system's credential store.** That is Windows Credential
+    Manager on Windows; on macOS and Linux Historia stores no token and git's own credential
+    helper is used. `profiles.json` stores reference keys;
     profiles store SSH key *paths* and GPG key *ids*, never key material. *(§I-12)*
     **Exception — AI API keys and request headers** are stored in `settings.json`. They are
     currently not treated as secrets, because they are easily revoked and the feature targets
