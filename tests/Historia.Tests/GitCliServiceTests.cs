@@ -39,29 +39,36 @@ public class GitCliServiceTests
         await locator.ResolveAsync(null);
         var running = new RecordingRunningWrites();
         var cli = new GitCliService(locator) { RunningWrites = running };
-
-        var read = await cli.RunAsync(new GitCliRequest { Arguments = ["version"], WorkingDirectory = Path.GetTempPath() });
-        Assert.True(read.IsSuccess, read.StandardError);
-        Assert.Empty(running.Tracked);
-
-        using (GitWriteScope.Enter())
+        var dir = TestScratch.NewDirectory("historia-cli-tracked-");
+        try
         {
-            var write = await cli.RunAsync(new GitCliRequest { Arguments = ["version"], WorkingDirectory = Path.GetTempPath() });
-            Assert.True(write.IsSuccess, write.StandardError);
+            var read = await cli.RunAsync(new GitCliRequest { Arguments = ["version"], WorkingDirectory = dir });
+            Assert.True(read.IsSuccess, read.StandardError);
+            Assert.Empty(running.Tracked);
+
+            using (GitWriteScope.Enter())
+            {
+                var write = await cli.RunAsync(new GitCliRequest { Arguments = ["version"], WorkingDirectory = dir });
+                Assert.True(write.IsSuccess, write.StandardError);
+            }
+
+            Assert.Equal(["git version"], running.Tracked);
+            Assert.Equal(1, running.Disposed);
+
+            var neverKilled = await cli.RunAsync(new GitCliRequest
+            {
+                Arguments = ["version"],
+                WorkingDirectory = dir,
+                CancelPolicy = GitCliCancelPolicy.NeverAfterStart,
+            });
+            Assert.True(neverKilled.IsSuccess, neverKilled.StandardError);
+            Assert.Equal(["git version", "git version"], running.Tracked);
+            Assert.Equal(2, running.Disposed);
         }
-
-        Assert.Equal(["git version"], running.Tracked);
-        Assert.Equal(1, running.Disposed);
-
-        var neverKilled = await cli.RunAsync(new GitCliRequest
+        finally
         {
-            Arguments = ["version"],
-            WorkingDirectory = Path.GetTempPath(),
-            CancelPolicy = GitCliCancelPolicy.NeverAfterStart,
-        });
-        Assert.True(neverKilled.IsSuccess, neverKilled.StandardError);
-        Assert.Equal(["git version", "git version"], running.Tracked);
-        Assert.Equal(2, running.Disposed);
+            TestScratch.Delete(dir);
+        }
     }
 
     [Fact]
