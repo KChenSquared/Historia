@@ -7,11 +7,17 @@ public class SettingsServiceTests : IDisposable
     private readonly StateDir _state = new();
 
     [Fact]
+    public void A_default_settings_object_carries_the_current_schema_version()
+    {
+        Assert.Equal(AppSettings.CurrentSchemaVersion, new AppSettings().SchemaVersion);
+    }
+
+    [Fact]
     public void Load_returns_defaults_when_no_file_exists()
     {
         var svc = SettingsService.Load();
         Assert.Equal(ThemeMode.System, svc.Current.AppTheme);
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.False(svc.Current.ShowAuthorDate);
         Assert.False(svc.Current.EnableMultiLineTabs);
         Assert.Equal(3, svc.Current.MaxTabRows);
@@ -149,7 +155,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(ThemeMode.Dark, svc.Current.AppTheme);
         Assert.Equal(6, svc.Current.DiffContextLines);
         Assert.False(svc.Current.AutoFetchEnabled);
@@ -171,7 +177,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(ThemeMode.Dark, svc.Current.AppTheme);
         Assert.Equal(7, svc.Current.DiffContextLines);
         Assert.False(svc.Current.AutoFetchEnabled);
@@ -200,7 +206,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(ThemeMode.System, svc.Current.AppTheme);
         Assert.True(svc.Current.UseCustomTheme);
         Assert.Equal("theme-1", svc.Current.CustomThemeId);
@@ -221,7 +227,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(ThemeMode.Dark, svc.Current.AppTheme);
         Assert.False(svc.Current.UseCustomTheme);
         Assert.Equal("theme-1", svc.Current.CustomThemeId);
@@ -252,7 +258,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.True(svc.Current.AutoFetchEnabled);
     }
 
@@ -271,7 +277,7 @@ public class SettingsServiceTests : IDisposable
     {
         File.WriteAllText(AppPaths.SettingsFile, "{ \"schemaVersion\": 5, \"appTheme\": \"dark\" }");
         var svc = SettingsService.Load();
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.True(svc.Current.PersistRepoCache);
     }
 
@@ -313,7 +319,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(ThemeMode.Light, svc.Current.AppTheme);
         var onDisk = JsonNode.Parse(File.ReadAllText(AppPaths.SettingsFile))!;
         Assert.Equal(24, onDisk["schemaVersion"]!.GetValue<int>());
@@ -326,7 +332,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(ThemeMode.Dark, svc.Current.AppTheme);
     }
 
@@ -351,7 +357,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.True(svc.Current.RestoreSessionTabs);
         Assert.Equal(30, svc.Current.MaxRecentRepositories);
     }
@@ -389,7 +395,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Null(svc.Current.TerminalShellPath);
         Assert.Empty(svc.Current.TerminalShellArgs);
         Assert.Equal(13, svc.Current.TerminalFontSize);
@@ -472,7 +478,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(TabWidthMode.Dynamic, svc.Current.TabWidthMode);
         Assert.Equal(AppSettings.DefaultFixedTabWidth, svc.Current.FixedTabWidth);
     }
@@ -535,7 +541,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(500_000, svc.Current.SilentCrawlRowCap);
         var onDisk = JsonNode.Parse(File.ReadAllText(AppPaths.SettingsFile))!;
         Assert.Equal(24, onDisk["schemaVersion"]!.GetValue<int>());
@@ -550,7 +556,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(500_000, svc.Current.SilentCrawlRowCap);
         Assert.Equal(2_500_000, svc.Current.ResidentRowCap);
         var onDisk = JsonNode.Parse(File.ReadAllText(AppPaths.SettingsFile))!;
@@ -566,7 +572,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(0, svc.Current.SilentCrawlRowCap);
         Assert.Equal(7_000_000, svc.Current.ResidentRowCap);
     }
@@ -582,7 +588,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(GraphLimits.MaxResidentRowsDisk, svc.Current.ResidentRowCap);
     }
 
@@ -593,14 +599,14 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(250_000, svc.Current.SilentCrawlRowCap);
 
         File.WriteAllText(AppPaths.SettingsFile, "{ \"schemaVersion\": 16, \"silentCrawlRowCap\": 0 }");
 
         svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(0, svc.Current.SilentCrawlRowCap);
     }
 
@@ -613,7 +619,7 @@ public class SettingsServiceTests : IDisposable
 
         var svc = SettingsService.Load();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.False(svc.Current.ShowAuthorDate);
     }
 
@@ -667,7 +673,7 @@ public class SettingsServiceTests : IDisposable
         var svc = SettingsService.Load();
         await svc.FlushAsync();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.True(svc.Current.ExternalControlEnabled);
         Assert.Equal(ThemeMode.Dark, svc.Current.AppTheme);
     }
@@ -680,7 +686,7 @@ public class SettingsServiceTests : IDisposable
         var svc = SettingsService.Load();
         await svc.FlushAsync();
 
-        Assert.Equal(24, svc.Current.SchemaVersion);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, svc.Current.SchemaVersion);
         Assert.Equal(5, svc.Current.CmdrQueueExpiryHours);
         Assert.False(svc.Current.CmdrQueueNewestFirst);
         Assert.False(svc.Current.ExternalControlEnabled);
