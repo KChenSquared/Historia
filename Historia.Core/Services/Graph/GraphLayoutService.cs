@@ -292,44 +292,33 @@ public sealed partial class GraphLayoutService : IGraphLayoutService
         // reset the cache (force: true) and re-walk once; if the retry is itself short (a fresh
         // cache has no disk store yet to fail, so this should not recur), proceed with whatever
         // came back rather than loop.
-        GraphLayoutResult swapped;
-        for (var attempt = 0; ; attempt++)
+        var read = ReadWindow(cache, 0, maxRows + WalkOverscan);
+        if (!read.Complete)
         {
-            var read = ReadWindow(cache, 0, maxRows + WalkOverscan);
-            if (!read.Complete)
-            {
-                cache = GetOrResetCache(context, query, force: true);
-                await EnsureWalkedAsync(context, query, cache, maxRows + WalkOverscan, ct).ConfigureAwait(false);
-                read = ReadWindow(cache, 0, maxRows + WalkOverscan);
-            }
-            var input = read.Rows;
-
-            // The trunk pre-pass's ancestry check needs no repo handle: DagLayoutEngine.SeedTipPriority
-            // answers it with an exact in-window walk over the already-fetched commit prefix
-            // (isAncestor: null below), so Compute runs fully in memory.
-            GraphLayoutResult result;
-            using (Diagnostics.PerfLog.Scope("engine.Compute"))
-                result = _engine.Compute(input, cache.Decorations, maxRows, query.MaxLanes, ct, retainCommits: !spill);
-
-            result = result with { Fingerprint = cache.Fingerprint };
-            _layoutOwners.AddOrUpdate(result.State, cache);
-
-            if (!spill)
-            {
-                _backgroundWriter?.QueueCommitGraphCheck(context);
-                return result;
-            }
-            swapped = SpillAndSwap(context, cache, query.IncludeRemoteBranches, result);
-
-            // Trap: the store can be dropped between the read above and the swap (another writer
-            // reset it), leaving rows that live only on disk. The layout then names rows it has no
-            // commits for, and painting it reads past the end of the store. Build it again from a
-            // fresh walk; the second pass has no store to lose.
-            if (swapped.Layout.Commits.Count >= swapped.Layout.RowCount || attempt > 0)
-                break;
             cache = GetOrResetCache(context, query, force: true);
             await EnsureWalkedAsync(context, query, cache, maxRows + WalkOverscan, ct).ConfigureAwait(false);
+            read = ReadWindow(cache, 0, maxRows + WalkOverscan);
         }
+        var input = read.Rows;
+
+        // The trunk pre-pass's ancestry check needs no repo handle: DagLayoutEngine.SeedTipPriority
+        // answers it with an exact in-window walk over the already-fetched commit prefix
+        // (isAncestor: null below), so Compute runs fully in memory.
+        GraphLayoutResult result;
+        using (Diagnostics.PerfLog.Scope("engine.Compute"))
+            result = _engine.Compute(input, cache.Decorations, maxRows, query.MaxLanes, ct, retainCommits: !spill);
+
+        result = result with { Fingerprint = cache.Fingerprint };
+        _layoutOwners.AddOrUpdate(result.State, cache);
+
+        if (!spill)
+        {
+            _backgroundWriter?.QueueCommitGraphCheck(context);
+            return result;
+        }
+        // The rows the layout was just built from go along, so a store lost to another writer
+        // after the read above still leaves a layout whose commits can all be read.
+        var swapped = SpillAndSwap(context, cache, query.IncludeRemoteBranches, result, input);
         if (cache.Exhausted && cache.MetaComplete)
             await RetireLiveWalkAsync(cache).ConfigureAwait(false);
         MaybeStartBackgroundSpill(context, cache, query);
@@ -456,6 +445,13 @@ public sealed partial class GraphLayoutService : IGraphLayoutService
         if (!SpillEnabled(cache.Query))
             return result with { Fingerprint = cache.Fingerprint };
         var swapped = SpillAndSwap(context, cache, cache.IncludeRemotes, result);
+
+        // The earlier rows' commits are no longer in hand and the cache cannot serve them (another
+        // writer reset its store): never hand back a layout longer than its commit store. Build a
+        // fresh layout of the full walk; its caller replaces the one it extended.
+        if (swapped.Layout.Commits.Count < swapped.Layout.RowCount)
+            return await ComputeLayoutAsync(context, cache.Query, swapped.Layout.RowCount, ct).ConfigureAwait(false);
+
         if (cache.Exhausted && cache.MetaComplete)
             await RetireLiveWalkAsync(cache).ConfigureAwait(false);
         MaybeStartBackgroundSpill(context, cache, cache.Query); // resume if it stalled/hadn't started

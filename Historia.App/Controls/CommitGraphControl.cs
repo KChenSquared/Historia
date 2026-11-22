@@ -1462,7 +1462,10 @@ public sealed partial class CommitGraphControl : Control
             _ = StartBackgroundSilentLoadAsync(context, ct);
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Write(AppLogLevel.Warn, "graph", $"Graph recompute failed for {context.DisplayName}", ex);
+        }
     }
 
     private void InitializeExtendPump(CancellationToken ct)
@@ -1588,7 +1591,10 @@ public sealed partial class CommitGraphControl : Control
             }
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Write(AppLogLevel.Warn, "graph", "Graph extend pump stopped", ex);
+        }
     }
 
     /// <summary>After a silent-crawl batch: re-arrange for the new scroll extent (the arrange pass
@@ -1640,7 +1646,7 @@ public sealed partial class CommitGraphControl : Control
             {
                 await tcs.Task.WaitAsync(ct).ConfigureAwait(true);
             }
-            catch { }
+            catch { /* the extend pump already logs a failed request and completes this task */ }
         }
     }
 
@@ -1723,7 +1729,10 @@ public sealed partial class CommitGraphControl : Control
             }
         }
         catch (OperationCanceledException) { }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLog.Write(AppLogLevel.Warn, "graph", $"Background graph load failed for {context.DisplayName}", ex);
+        }
         finally
         {
             Interlocked.Exchange(ref _crawlRunning, 0);
