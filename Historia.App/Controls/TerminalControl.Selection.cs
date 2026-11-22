@@ -41,7 +41,16 @@ public sealed partial class TerminalControl
     {
         base.OnPointerPressed(e);
         Focus();
-        if (_session is null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+
+        var properties = e.GetCurrentPoint(this).Properties;
+        if (properties.IsRightButtonPressed)
+        {
+            // The menu opens on release and the press leaves the selection alone.
+            e.Handled = true;
+            return;
+        }
+
+        if (_session is null || !properties.IsLeftButtonPressed)
             return;
 
         // Ctrl+Click opens the active OSC 8 hyperlink. IExternalLauncher itself
@@ -96,6 +105,17 @@ public sealed partial class TerminalControl
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
+        // A right-button release opens the menu itself, so the base class does not also raise
+        // ContextRequested for ancestors' menus.
+        if (e.InitialPressMouseButton == MouseButton.Right)
+        {
+            var point = e.GetPosition(this);
+            if (_session is not null && new Rect(Bounds.Size).Contains(point))
+                ShowContextMenu(point);
+            e.Handled = true;
+            return;
+        }
+
         base.OnPointerReleased(e);
         if (_selecting)
         {
@@ -184,6 +204,81 @@ public sealed partial class TerminalControl
         ExtendSelectionTo(_lastPointer);
     }
 
+    // ── context menu ────────────────────────────────────────────────────────────────────────
+
+    // The menu is built per right-click because its one item depends on the cell that was hit,
+    // so there is no control-owned ContextMenu for Avalonia to close when another opens. The
+    // live one is tracked and closed explicitly.
+    private ContextMenu? _openMenu;
+
+    internal ContextMenu? OpenMenuForTesting => _openMenu;
+
+    // The headless overlay popup swallows a right-button press made while a menu is open, so a
+    // test opens the second menu directly.
+    internal void ShowContextMenuForTesting(Point point) => ShowContextMenu(point);
+
+    private void ShowContextMenu(Point point)
+    {
+        var hit = _session!.ReadBuffer(view => PointToCell(point, view));
+        OpenMenu(new ContextMenu
+        {
+            ItemsSource = BuildContextMenuItems(hit),
+            Placement = PlacementMode.Pointer,
+        });
+    }
+
+    /// <summary>Inside a non-empty selection the menu offers Copy Selected; anywhere else it
+    /// offers Paste, which is disabled when the shell has exited.</summary>
+    internal IReadOnlyList<MenuItem> BuildContextMenuItems((long Line, int Col) hit)
+    {
+        if (_selection.Contains(hit))
+        {
+            var copy = new MenuItem
+            {
+                Header = "Copy Selected",
+                InputGesture = new KeyGesture(Key.C, KeyModifiers.Control),
+            };
+            copy.Click += (_, _) => CopySelection();
+            return [copy];
+        }
+
+        var paste = new MenuItem
+        {
+            Header = "Paste",
+            InputGesture = new KeyGesture(Key.V, KeyModifiers.Control | KeyModifiers.Shift),
+            IsEnabled = CanPaste,
+        };
+        paste.Click += (_, _) => _ = PasteAsync();
+        return [paste];
+    }
+
+    private void OpenMenu(ContextMenu menu)
+    {
+        CloseContextMenu();
+
+        _openMenu = menu;
+        EventHandler<RoutedEventArgs>? onClosed = null;
+        onClosed = (_, _) =>
+        {
+            menu.Closed -= onClosed;
+            if (ReferenceEquals(_openMenu, menu))
+                _openMenu = null;
+            // Typing continues in the terminal once the menu is gone.
+            if (!_tornDown && this.GetVisualRoot() is not null)
+                Focus();
+        };
+        menu.Closed += onClosed;
+        menu.Open(this);
+    }
+
+    private void CloseContextMenu()
+    {
+        if (_openMenu is not { } previous)
+            return;
+        _openMenu = null;
+        previous.Close();
+    }
+
     // ── clearing ────────────────────────────────────────────────────────────────────────────
 
     private void ClearSelection()
@@ -243,9 +338,20 @@ public sealed partial class TerminalControl
         var clip = TopLevel.GetTopLevel(this)?.Clipboard;
         if (clip is null)
             return;
+        string? text;
+        try
+        {
 #pragma warning disable CS0618 // GetTextAsync: the replacement extension needs IAsyncDataTransfer, not available on this Avalonia
-        var text = await clip.GetTextAsync();
+            text = await clip.GetTextAsync();
 #pragma warning restore CS0618
+        }
+        catch (Exception ex)
+        {
+            // A clipboard owned by another process can refuse the read.
+            AppLog.Write(AppLogLevel.Warn, "terminal", "clipboard paste failed", ex);
+            return;
+        }
+
         if (string.IsNullOrEmpty(text))
             return;
 

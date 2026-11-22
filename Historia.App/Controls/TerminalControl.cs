@@ -192,6 +192,7 @@ public sealed partial class TerminalControl : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        CloseContextMenu();
         ReleaseHostWindow();
         UpdateBlink();
         ClearRuns();
@@ -252,6 +253,7 @@ public sealed partial class TerminalControl : Control
         DisposeEdgeScroll();
         _resizeDebounce?.Stop();
         _tornDown = true;
+        CloseContextMenu();
         ClearRuns();
     }
 
