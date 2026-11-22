@@ -14,14 +14,16 @@ internal readonly record struct GraphMenuRef(DecorationType Type, string Name, s
 /// <summary>Everything the graph context menu needs about the right-clicked commit.
 /// <see cref="Clicked"/> holds the refs of the right-clicked label itself (see
 /// <see cref="GraphContextMenu.ClickedRefs"/>); it is null or empty when the row or the
-/// <c>+N</c> overflow chip was clicked.</summary>
+/// <c>+N</c> overflow chip was clicked. <see cref="DivergentTags"/> maps each local tag that a
+/// remote holds at a different commit to those remotes; null means none do.</summary>
 internal sealed record GraphMenuTarget(
     GitObjectId Commit,
     IReadOnlyList<GraphMenuRef> Refs,
     string? CurrentBranch,
     IReadOnlyList<string> ConfiguredRemotes,
     IReadOnlyList<GitObjectId> MultiSelect,
-    IReadOnlyList<GraphMenuRef>? Clicked = null);
+    IReadOnlyList<GraphMenuRef>? Clicked = null,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? DivergentTags = null);
 
 /// <summary>The operations behind the graph context menu's items. Each one does its own
 /// confirmation, error reporting and refresh.</summary>
@@ -41,6 +43,9 @@ internal interface IGraphMenuActions
     Task DeleteLocal(string name);
     Task DeleteRemote(string remote, string name);
     Task PushTag(string tag, string remote);
+
+    /// <summary>Replaces the local tag with <paramref name="remote"/>'s after a destructive confirmation.</summary>
+    Task ReplaceTag(string tag, string remote);
     Task DeleteTag(string tag);
     Task Copy(string text);
     Task CopyMessage(GitObjectId id);
@@ -284,14 +289,24 @@ internal static class GraphContextMenu
                 items.Add(MenuLeaf("Copy branch name", () => a.Copy(display)));
                 break;
             case DecorationType.Tag:
-                foreach (var rem in t.ConfiguredRemotes)
-                    items.Add(MenuLeaf($"Push {shown} to {rem}", () => a.PushTag(r.Name, rem)));
-                if (items.Count > 0)
+                {
+                    if (t.DivergentTags?.GetValueOrDefault(r.Name) is { Count: > 0 } divergent)
+                    {
+                        foreach (var rem in divergent)
+                            items.Add(MenuLeaf(divergent.Count == 1 ? "Replace with remote" : $"Replace with {rem}", () => a.ReplaceTag(r.Name, rem)));
+                        items.Add(new Separator());
+                    }
+
+                    var pushStart = items.Count;
+                    foreach (var rem in t.ConfiguredRemotes)
+                        items.Add(MenuLeaf($"Push {shown} to {rem}", () => a.PushTag(r.Name, rem)));
+                    if (items.Count > pushStart)
+                        items.Add(new Separator());
+                    items.Add(MenuLeaf($"Delete tag {shown}", () => a.DeleteTag(r.Name)));
                     items.Add(new Separator());
-                items.Add(MenuLeaf($"Delete tag {shown}", () => a.DeleteTag(r.Name)));
-                items.Add(new Separator());
-                items.Add(MenuLeaf("Copy tag name", () => a.Copy(r.Name)));
-                break;
+                    items.Add(MenuLeaf("Copy tag name", () => a.Copy(r.Name)));
+                    break;
+                }
         }
 
         var submenu = NamedSubmenu(r.Type == DecorationType.Tag ? $"{shown} (tag)" : shown, display, items);

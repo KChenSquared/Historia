@@ -92,6 +92,9 @@ public class DestructiveConfirmationTests
         (new(@"\.DeleteAiServiceAsync\s*\(", RegexOptions.Compiled), "DeleteAiServiceAsync"),
         (new(@"_cmdrPath\.Apply\s*\(", RegexOptions.Compiled), "cmdr PATH Apply"),
         (new(@"\.EndAsync\s*\(", RegexOptions.Compiled), "IRunningGitWrites EndAsync"),
+        // A fetch that forces tag refspecs moves local tags. The lookahead skips `ReplaceTags =>`
+        // switch arms and `== ReplaceTags` comparisons, which only name the bus action.
+        (new(@"\bReplaceTags\s*=(?![=>])", RegexOptions.Compiled), "fetch with ReplaceTags"),
         // Bounded lookahead (not a full parse) for the Force flag on the same statement, so a
         // plain push (no Force argument at all) never has to sit behind a confirm.
         (new(@"PushAsync\s*\([^;]{0,400}?Force", RegexOptions.Compiled | RegexOptions.Singleline), "force PushAsync"),
@@ -203,6 +206,47 @@ public class DestructiveConfirmationTests
                     if (!await _dialogs.ConfirmDestructiveAsync("Reset", "Reset to HEAD", "Reset"))
                         return;
                     await _gateway.ResetAsync("HEAD", GitResetMode.Hard);
+                }
+            }
+            """;
+
+        Assert.Empty(FindUnconfirmedCallSites("Fixture.cs", fixture));
+    }
+
+    [Fact]
+    public void Scanner_reports_a_forced_tag_fetch_with_no_confirm()
+    {
+        const string fixture = """
+            public sealed class FixtureRunner
+            {
+                private async Task ReplaceAsync(string tag)
+                {
+                    await _gateway.FetchAsync("origin", new GitFetchOptions { ReplaceTags = [tag] }, null);
+                }
+            }
+            """;
+
+        var offenders = FindUnconfirmedCallSites("Fixture.cs", fixture);
+
+        Assert.Single(offenders);
+        Assert.Contains("fetch with ReplaceTags", offenders[0]);
+    }
+
+    [Fact]
+    public void Scanner_ignores_a_ReplaceTags_action_name_that_forces_nothing()
+    {
+        const string fixture = """
+            public sealed class FixtureRunner
+            {
+                private static string OpLabel(RepoNetworkAction op) => op switch
+                {
+                    RepoNetworkAction.ReplaceTags => "Replace tags",
+                    _ => "Fetch",
+                };
+
+                private bool IsReplace(RepoNetworkRequest request)
+                {
+                    return request.Action == RepoNetworkAction.ReplaceTags;
                 }
             }
             """;

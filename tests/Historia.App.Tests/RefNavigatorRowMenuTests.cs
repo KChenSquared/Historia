@@ -182,6 +182,79 @@ public sealed class RefNavigatorRowMenuTests
     }
 
     [AvaloniaFact]
+    public void A_tag_a_remote_holds_elsewhere_shows_in_warning_and_its_menu_leads_with_the_replacement()
+    {
+        using var host = new RefNavigatorTestHost(configureRepo: git => git(["tag", "v1"]));
+        host.ExpandAllSections();
+        var requests = new List<RepoNetworkRequest>();
+        host.Services.GetRequiredService<IRepoActionBus>().NetworkActionRequested += (_, r) => requests.Add(r);
+
+        host.Context.State.RecordTagFetch("origin", ["v1"]);
+        host.Settle();
+
+        var row = RowWith(host.SectionLists()[2], r => r is RefTagRowViewModel);
+        Assert.Equal("v1 — differs from origin", ToolTip.GetTip(row)?.ToString());
+        Assert.Contains(row.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "v1" && t.Classes.Contains("warning"));
+        var menu = Assert.IsType<ContextMenu>(row.ContextMenu);
+        menu.Open(row);
+        Dispatcher.UIThread.RunJobs();
+        var items = Snapshot(menu.GetRealizedContainers().OfType<MenuItem>());
+        menu.Close();
+
+        Assert.Equal(["Replace with remote", "-", "Push v1 to origin", "-", "Delete tag v1"], items.Select(i => i.Header));
+        items[0].Command!.Execute(items[0].Parameter);
+
+        var request = Assert.Single(requests);
+        Assert.Equal(RepoNetworkAction.ReplaceTags, request.Action);
+        Assert.Equal("origin", request.Remote);
+        Assert.Equal("v1", request.Tag);
+        Assert.Same(host.Context, request.Repo);
+    }
+
+    [AvaloniaFact]
+    public void The_tags_header_refresh_button_follows_the_divergence_and_does_not_collapse_the_section()
+    {
+        using var host = new RefNavigatorTestHost(configureRepo: git => git(["tag", "v1"]));
+        host.ExpandAllSections();
+        var tags = host.View.ViewModel.Tags;
+        var header = host.SectionHeaders()[2];
+        var requests = new List<RepoNetworkRequest>();
+        host.Services.GetRequiredService<IRepoActionBus>().NetworkActionRequested += (_, r) => requests.Add(r);
+
+        Button Refresh() => header.GetVisualDescendants().OfType<Button>()
+            .Single(b => ToolTip.GetTip(b)?.ToString() == "Refresh from remote");
+        Assert.False(Refresh().IsVisible);
+
+        host.Context.State.RecordTagFetch("origin", ["v1"]);
+        host.Settle();
+
+        var button = Refresh();
+        Assert.True(button.IsVisible);
+        var title = header.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == tags.HeaderText);
+        Assert.Same(title.Parent, button.Parent);
+        var siblings = ((Panel)title.Parent!).Children;
+        Assert.Equal(siblings.IndexOf(title) + 1, siblings.IndexOf(button));
+
+        PointerPressedEventArgs Press(Control source) => new(source, new Pointer(1, PointerType.Mouse, true), source, new Point(5, 5), 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None);
+        button.RaiseEvent(Press(button));
+        Assert.True(tags.IsOpen);
+
+        button.Command!.Execute(null);
+        var request = Assert.Single(requests);
+        Assert.Equal(RepoNetworkAction.ReplaceTags, request.Action);
+        Assert.Null(request.Remote);
+        Assert.Null(request.Tag);
+
+        host.Context.State.ForgetDivergentTags("origin", ["v1"]);
+        host.Settle();
+        Assert.False(Refresh().IsVisible);
+
+        header.RaiseEvent(Press(header));
+        Assert.False(tags.IsOpen);
+    }
+
+    [AvaloniaFact]
     public void A_stash_rows_menu_offers_its_four_actions_bound_to_the_navigators_commands()
     {
         var id = new GitObjectId(new string('a', 40));

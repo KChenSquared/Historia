@@ -35,6 +35,10 @@ public interface IRepositoryStateService
     IReadOnlyList<TagInfo> Tags { get; }
     IReadOnlyList<RemoteInfo> Remotes { get; }
     long StashStamp { get; }
+
+    /// <summary>Local tags a remote holds at a different commit, as learned from this session's
+    /// fetches, ordered by tag then remote. Never persisted; empty until a fetch reports one.</summary>
+    IReadOnlyList<TagDivergence> DivergentTags { get; }
     GitObjectId? SelectedCommitId { get; }
     IReadOnlyList<string> SelectedPaths { get; }
     GitProfile? ActiveProfile { get; }
@@ -78,6 +82,15 @@ public interface IRepositoryStateService
     /// <summary>Closes (true) or reopens (false) the conflict resolver; a no-op when unchanged.</summary>
     void SetConflictResolverClosed(bool closed);
     void SetSelectedCommit(GitObjectId? id);
+
+    /// <summary>A <c>--tags</c> fetch of <paramref name="remote"/> finished. <paramref name="refused"/>
+    /// is every tag it refused to move; an empty list means every tag matched. Replaces that remote's
+    /// entries and leaves the others alone.</summary>
+    void RecordTagFetch(string remote, IReadOnlyList<string> refused);
+
+    /// <summary>Removes <paramref name="tags"/> from <paramref name="remote"/>'s entries: they now
+    /// match the remote.</summary>
+    void ForgetDivergentTags(string remote, IReadOnlyList<string> tags);
     void SetSelectedPaths(IReadOnlyList<string> paths);
 
     /// <summary>
@@ -149,6 +162,10 @@ public interface IRepositoryStateService
     /// <summary>Raised on the UI dispatcher when a commit message is proposed; see <see cref="ProposeCommitMessage"/>.</summary>
     event EventHandler<CommitMessageProposedEventArgs>? CommitMessageProposed;
     event EventHandler<RefsChangedEventArgs>? RefsChanged;
+
+    /// <summary>Raised on the UI dispatcher when the set of divergent tags changes, including when
+    /// a tag refresh drops an entry whose tag is gone, moved or whose remote was removed.</summary>
+    event EventHandler? DivergentTagsChanged;
     event EventHandler<ProfileChangedEventArgs>? ActiveProfileChanged;
     event EventHandler<OperationStateChangedEventArgs>? OperationStateChanged;
 

@@ -58,6 +58,9 @@
         <Style Selector="TextBlock.text.accent">
             <Setter Property="Foreground" Value="{DynamicResource ColorAccent}" />
         </Style>
+        <Style Selector="TextBlock.text.warning">
+            <Setter Property="Foreground" Value="{DynamicResource ColorWarning}" />
+        </Style>
         <Style Selector="TextBlock.text.current">
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
@@ -99,12 +102,21 @@
                                                FontSize="10"
                                                Margin="8,0,6,0"
                                                Text="{Binding Caret}" />
-                                    <TextBlock Grid.Column="1"
-                                               Classes="text muted"
-                                               FontSize="11"
-                                               FontWeight="SemiBold"
-                                               LetterSpacing="0.4"
-                                               Text="{Binding HeaderText}" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Classes="text muted"
+                                                   FontSize="11"
+                                                   FontWeight="SemiBold"
+                                                   LetterSpacing="0.4"
+                                                   VerticalAlignment="Center"
+                                                   Text="{Binding HeaderText}" />
+                                        <Button Classes="ref-icon"
+                                                Margin="4,0,0,0"
+                                                IsVisible="{Binding ShowRefreshFromRemote}"
+                                                Command="{Binding RefreshFromRemoteCommand}"
+                                                ToolTip.Tip="Refresh from remote">
+                                            <ctl:IconGlyph Icon="refresh" Size="14" ForegroundKey="ColorTextMuted" />
+                                        </Button>
+                                    </StackPanel>
                                     <Button Grid.Column="2"
                                             Classes="ref-icon"
                                             IsVisible="{Binding HasAddButton}"
@@ -219,7 +231,7 @@
                                             <Grid ColumnDefinitions="Auto,Auto,*,Auto" Height="24">
                                                 <Border Width="{Binding Indent}" />
                                                 <Ellipse Grid.Column="1" Classes="dot" Classes.current="{Binding IsCurrent}" Width="7" Height="7" Margin="0,0,4,0" VerticalAlignment="Center" />
-                                                <TextBlock Grid.Column="2" Classes="text" FontSize="12" Text="{Binding Text}" />
+                                                <TextBlock Grid.Column="2" Classes="text" Classes.warning="{Binding IsWarning}" FontSize="12" Text="{Binding Text}" />
                                                 <Button Grid.Column="3"
                                                         Classes="ref-icon"
                                                         Command="{Binding Host.DeleteTagCommand}"

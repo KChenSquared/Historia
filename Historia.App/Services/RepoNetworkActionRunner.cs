@@ -261,6 +261,7 @@ public sealed class RepoNetworkActionRunner : IRepoNetworkActionRunner
         RepoNetworkAction.PushTag => "Push tag",
         RepoNetworkAction.FastForwardBranch => "Fast-forward",
         RepoNetworkAction.MergeAndPush => "Merge and push",
+        RepoNetworkAction.ReplaceTags => "Replace tags",
         _ => op.ToString(),
     };
 
@@ -562,6 +563,23 @@ public sealed class RepoNetworkActionRunner : IRepoNetworkActionRunner
         if (BusyLabel(repo) is { } busyWith)
         {
             NotifyBusy(repo, busyWith);
+            return;
+        }
+
+        // Replacing asks before it takes the gate, and takes the gate itself afterwards; the
+        // dialog never holds it.
+        if (op == RepoNetworkAction.ReplaceTags)
+        {
+            var selection = repo.State.DivergentTags
+                .Where(d => (request.Remote is null || d.Remote == request.Remote) && (request.Tag is null || d.Tag == request.Tag))
+                .ToList();
+            if (selection.Count == 0)
+            {
+                _notifications.Publish(NotificationSeverity.Info, "No tags differ from the remote.");
+                return;
+            }
+
+            await TagConflictPrompt.ReplaceAsync(repo, selection, this, _dialogs, _notifications);
             return;
         }
 

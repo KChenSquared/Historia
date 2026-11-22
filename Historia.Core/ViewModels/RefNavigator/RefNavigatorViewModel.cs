@@ -78,7 +78,8 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         IReadOnlyList<BranchInfo>? Branches,
         IReadOnlyList<RemoteInfo>? Remotes,
         IReadOnlyList<TagInfo>? Tags,
-        GitObjectId? DetachedHead);
+        GitObjectId? DetachedHead,
+        IReadOnlyList<TagDivergence>? DivergentTags = null);
 
     // Submodule paths (or AllSubmodulesBusyKey for "Update all") with an Init and update in flight;
     // the row shows a busy label instead of its menu while present.
@@ -176,7 +177,10 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
     private void Bind(RepositoryContext? ctx)
     {
         if (_repo is not null)
+        {
             _repo.State.RefsChanged -= OnRefsChanged;
+            _repo.State.DivergentTagsChanged -= OnDivergentTagsChanged;
+        }
 
         // A repository that has left the open set was closed from the tab strip rather than just
         // switched away from: the next one starts from the default layout instead of inheriting
@@ -192,7 +196,10 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         _submoduleList = null;
         _worktreeList = null;
         if (_repo is not null)
+        {
             _repo.State.RefsChanged += OnRefsChanged;
+            _repo.State.DivergentTagsChanged += OnDivergentTagsChanged;
+        }
         Rebuild();
         if (_repo is not null)
         {
@@ -213,7 +220,10 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
     protected override void OnDisposed()
     {
         if (_repo is not null)
+        {
             _repo.State.RefsChanged -= OnRefsChanged;
+            _repo.State.DivergentTagsChanged -= OnDivergentTagsChanged;
+        }
     }
 
     private void ResetSectionState()
@@ -269,6 +279,14 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
 
             RebuildChangedRefSections();
             _ = ReloadPowerToolsAsync(_repo, ++_cacheGen, stashChanged, refsChanged);
+        });
+
+    private void OnDivergentTagsChanged(object? sender, EventArgs e)
+        => _ui.Post(() =>
+        {
+            if (IsDisposed || _repo is null || !ReferenceEquals(sender, _repo.State))
+                return;
+            RebuildChangedRefSections();
         });
 
     // Last-known stash, submodule and worktree lists from the on-disk cache while the real
@@ -503,13 +521,14 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         RefSectionKind.Local => new(state.Branches, null, null,
             state.Repository is { IsHeadDetached: true } info ? info.HeadCommitId : null),
         RefSectionKind.Remotes => new(state.Branches, state.Remotes, null, null),
-        _ => new(null, state.Remotes, state.Tags, null),
+        _ => new(null, state.Remotes, state.Tags, null, state.DivergentTags),
     };
 
     private static bool SameInputs(RefInputs a, RefInputs b)
         => SameList(a.Branches, b.Branches)
             && SameList(a.Remotes, b.Remotes)
             && SameList(a.Tags, b.Tags)
+            && SameList(a.DivergentTags, b.DivergentTags)
             && Equals(a.DetachedHead, b.DetachedHead);
 
     private static bool SameList<T>(IReadOnlyList<T>? a, IReadOnlyList<T>? b)
@@ -545,6 +564,7 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
             case RefSectionKind.Tags:
                 _builtInputs[2] = InputsFor(RefSectionKind.Tags, state);
                 section.SetTitle($"Tags ({state.Tags.Count})");
+                section.SetHasDivergentTags(state.DivergentTags.Count > 0);
                 section.SetRows(section.IsOpen ? BuildTagRows(repo, section) : []);
                 break;
             case RefSectionKind.Stashes:
@@ -671,6 +691,10 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         var rows = new List<RefRowViewModel>();
         var tags = repo.State.Tags.OrderByDescending(t => t.Name, TagNameComparer).ToList();
         var remotes = repo.State.Remotes.Select(r => r.Name).ToList();
+        var divergent = repo.State.DivergentTags
+            .GroupBy(d => d.Tag, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(d => d.Remote)], StringComparer.Ordinal);
+        IReadOnlyList<string> DivergentRemotes(TagInfo t) => divergent.GetValueOrDefault(t.Name) ?? [];
 
         if (section.HasActiveFilter)
         {
@@ -684,7 +708,7 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
                 foreach (var item in ranked)
                 {
                     var tag = item.Item;
-                    rows.Add(new RefTagRowViewModel(this, tag, remotes, () => SelectCommit(tag.TargetCommitId)));
+                    rows.Add(new RefTagRowViewModel(this, tag, remotes, DivergentRemotes(tag), () => SelectCommit(tag.TargetCommitId)));
                 }
             }
             rows.Add(new RefSeparatorRowViewModel(this));
@@ -693,7 +717,7 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         if (tags.Count == 0)
             rows.Add(Message("No tags."));
         foreach (var tag in tags)
-            rows.Add(new RefTagRowViewModel(this, tag, remotes, () => SelectCommit(tag.TargetCommitId)));
+            rows.Add(new RefTagRowViewModel(this, tag, remotes, DivergentRemotes(tag), () => SelectCommit(tag.TargetCommitId)));
         return rows;
     }
 
@@ -896,6 +920,24 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
             return;
         _actions.RequestNetworkAction(new RepoNetworkRequest(
             RepoNetworkAction.PushTag, target.Remote, null, Repo: repo, Tag: target.Tag.Name));
+    }
+
+    /// <summary>Replaces one local tag with the remote's; the network runner confirms and reports the outcome.</summary>
+    [RelayCommand]
+    private void ReplaceTag(RefTagReplaceTarget target)
+    {
+        if (_repo is not { } repo)
+            return;
+        _actions.RequestNetworkAction(new RepoNetworkRequest(
+            RepoNetworkAction.ReplaceTags, target.Remote, null, Repo: repo, Tag: target.Tag.Name));
+    }
+
+    /// <summary>Replaces every local tag that differs from a remote's; the network runner confirms once.</summary>
+    internal void RefreshTagsFromRemote()
+    {
+        if (_repo is not { } repo)
+            return;
+        _actions.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, null, null, Repo: repo));
     }
 
     /// <summary>Deletes a local tag after confirming.</summary>

@@ -45,11 +45,30 @@ public sealed class GitGatewayTagConflictTests : IAsyncDisposable
         Assert.Equal(["keep", "v1"], GitErrorClassifier.ClobberedTags(ex.Details).Order(StringComparer.Ordinal));
         // Every branch still moved.
         Assert.Equal(_upstream.Git("rev-parse", "main").Trim(), _local.Git("rev-parse", "origin/main").Trim());
+        Assert.Equal([("keep", "origin"), ("v1", "origin")], ctx.State.DivergentTags.Select(d => (d.Tag, d.Remote)));
 
         await gw.FetchAsync("origin", new GitFetchOptions { ReplaceTags = ["v1"] }, progress: null);
 
         Assert.Equal(_upstream.Git("rev-parse", "v1").Trim(), _local.Git("rev-parse", "v1").Trim());
         Assert.Equal(keepBefore, _local.Git("rev-parse", "keep").Trim());
+        Assert.Equal([("keep", "origin")], ctx.State.DivergentTags.Select(d => (d.Tag, d.Remote)));
+    }
+
+    [Fact]
+    public async Task A_clean_tags_fetch_clears_the_remote_s_divergent_tags()
+    {
+        _upstream.WriteFile("f.txt", "1").Stage().Commit("one");
+        _upstream.Git("tag", "v1");
+        _local.Git("remote", "add", "origin", _upstream.Path);
+        _local.Git("fetch", "origin");
+        await using var ctx = _host.Open(_local.Path);
+        var gw = MakeGateway(ctx, _host.Provider.GetRequiredService<IGitCliService>());
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+        ctx.State.RecordTagFetch("other", ["v2"]);
+
+        await gw.FetchAsync("origin", new GitFetchOptions { Tags = true }, progress: null);
+
+        Assert.Equal([("v2", "other")], ctx.State.DivergentTags.Select(d => (d.Tag, d.Remote)));
     }
 
     [Fact]
