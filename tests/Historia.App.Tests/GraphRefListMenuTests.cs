@@ -183,6 +183,14 @@ public sealed class GraphRefListMenuTests
         return stack.Children.OfType<Border>().First();
     }
 
+    private static Border RefListRowLabelled(Setup s, string label)
+    {
+        var shell = Assert.IsType<Border>(s.Graph.RefListContentForTesting);
+        var stack = Assert.IsType<StackPanel>(shell.Child);
+        return stack.Children.OfType<Border>()
+            .Single(b => b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == label));
+    }
+
     private static void RightClickRow(Border row)
     {
         var p = new Avalonia.Input.Pointer(1, Avalonia.Input.PointerType.Mouse, true);
@@ -215,6 +223,26 @@ public sealed class GraphRefListMenuTests
 
         Assert.True(s.Graph.RefListOpenForTesting);
         Assert.NotNull(s.Graph.OpenMenuForTesting);
+    }
+
+    [AvaloniaFact]
+    public async Task Right_clicking_a_sibling_row_copies_that_branch()
+    {
+        using var s = CreateGraph();
+        OpenRefList(s);
+
+        RightClickRow(RefListRowLabelled(s, "feat"));
+        var menu = s.Graph.OpenMenuForTesting;
+        Assert.NotNull(menu);
+        var copy = Assert.IsAssignableFrom<IEnumerable<Control>>(menu.ItemsSource).OfType<MenuItem>()
+            .Single(m => m.Header?.ToString() == "Copy branch name");
+        copy.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+
+#pragma warning disable CS0618
+        var clip = await s.Window.Clipboard!.GetTextAsync();
+#pragma warning restore CS0618
+        Assert.Equal("feat", clip);
     }
 
     [AvaloniaFact]

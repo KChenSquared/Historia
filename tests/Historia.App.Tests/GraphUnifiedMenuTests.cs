@@ -2,8 +2,8 @@ namespace HistoriaApp.Tests;
 
 /// <summary>
 /// The graph opens one context menu per commit on a real repository: right-clicking a label and
-/// right-clicking its row give the same items, every ref folded into the row's badge gets a
-/// submenu, an unlabelled commit gets the commit items only, and deleting a tag from the menu
+/// right-clicking its row give the same items plus a direct Copy branch name for the label, every
+/// ref folded into the row's badge gets a submenu, an unlabelled commit gets the commit items only, and deleting a tag from the menu
 /// goes through the destructive confirmation.
 /// </summary>
 [Trait("tier", "ui")]
@@ -205,11 +205,17 @@ public sealed class GraphUnifiedMenuTests
     {
         using var s = CreateGraph();
 
-        var fromRow = LeafHeaders(s.Graph.BuildGraphContextMenuItems(0, null)).ToHashSet();
-        var fromPill = LeafHeaders(s.Graph.BuildGraphContextMenuItems(0, MainLabel)).ToHashSet();
+        var rowItems = s.Graph.BuildGraphContextMenuItems(0, null);
+        var pillItems = s.Graph.BuildGraphContextMenuItems(0, MainLabel);
 
+        var expectedTop = Headers(rowItems);
+        expectedTop.Insert(expectedTop.LastIndexOf("Copy"), "Copy branch name");
+        Assert.Equal(expectedTop, Headers(pillItems));
+
+        var fromRow = LeafHeaders(rowItems).ToList();
         Assert.NotEmpty(fromRow);
-        Assert.Equal(fromRow.OrderBy(h => h), fromPill.OrderBy(h => h));
+        fromRow.Add("Copy branch name");
+        Assert.Equal(fromRow.OrderBy(h => h, StringComparer.Ordinal), LeafHeaders(pillItems).OrderBy(h => h, StringComparer.Ordinal));
     }
 
     [AvaloniaFact]
@@ -278,6 +284,27 @@ public sealed class GraphUnifiedMenuTests
 
         Assert.Equal(["main", "feat", "v1 (tag)"], OpenMenuHeaders(s).Take(3));
         Assert.Equal(RowId(s, 0), s.Context.State.SelectedCommitId);
+    }
+
+    [AvaloniaFact]
+    public async Task Right_clicking_a_label_copies_that_branch()
+    {
+        using var s = CreateGraph();
+        RenderFrame(s.Graph);
+
+        var pill = s.Graph.PillRectsForTesting.Single(p => p.Deco.Label == "main");
+        RightClick(s, Center(pill.Rect));
+        var menu = s.Graph.OpenMenuForTesting;
+        Assert.NotNull(menu);
+        var copy = Assert.IsAssignableFrom<IEnumerable<Control>>(menu.ItemsSource).OfType<MenuItem>()
+            .Single(m => m.Header?.ToString() == "Copy branch name");
+        copy.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+
+#pragma warning disable CS0618
+        var clip = await s.Window.Clipboard!.GetTextAsync();
+#pragma warning restore CS0618
+        Assert.Equal("main", clip);
     }
 
     [AvaloniaFact]

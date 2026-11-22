@@ -11,13 +11,17 @@ internal readonly record struct GraphMenuRef(DecorationType Type, string Name, s
     public string DisplayName => Remote is { } r ? $"{r}/{Name}" : Name;
 }
 
-/// <summary>Everything the graph context menu needs about the right-clicked commit.</summary>
+/// <summary>Everything the graph context menu needs about the right-clicked commit.
+/// <see cref="Clicked"/> holds the refs of the right-clicked label itself (see
+/// <see cref="GraphContextMenu.ClickedRefs"/>); it is null or empty when the row or the
+/// <c>+N</c> overflow chip was clicked.</summary>
 internal sealed record GraphMenuTarget(
     GitObjectId Commit,
     IReadOnlyList<GraphMenuRef> Refs,
     string? CurrentBranch,
     IReadOnlyList<string> ConfiguredRemotes,
-    IReadOnlyList<GitObjectId> MultiSelect);
+    IReadOnlyList<GitObjectId> MultiSelect,
+    IReadOnlyList<GraphMenuRef>? Clicked = null);
 
 /// <summary>The operations behind the graph context menu's items. Each one does its own
 /// confirmation, error reporting and refresh.</summary>
@@ -58,7 +62,8 @@ internal interface IGraphMenuActions
 /// submenu at the top holding the items that act on that ref; the items that act on the commit
 /// follow, each exactly once. A remote branch with the same name as a local branch on the commit
 /// sits inside that local branch's submenu as its own <c>remote/name</c> submenu (merge into the
-/// current branch, delete) instead of at the top.
+/// current branch, delete) instead of at the top. A right-clicked label also gets a direct copy
+/// item for itself above <c>Copy</c>.
 /// </summary>
 internal static class GraphContextMenu
 {
@@ -76,9 +81,7 @@ internal static class GraphContextMenu
                 Expand(all, s.Type, s.Label, s.IsLocal, s.Remotes);
         }
 
-        var first = new List<GraphMenuRef>();
-        if (clicked is { } c)
-            Expand(first, c.Type, c.Label, c.IsLocal, c.RemotesOrNull);
+        var first = ClickedRefs(clicked);
 
         int Rank(GraphMenuRef r) => r.Type switch
         {
@@ -92,6 +95,16 @@ internal static class GraphContextMenu
             .Concat(all.Select((r, i) => (r, i)).OrderBy(x => Rank(x.r)).ThenBy(x => x.i).Select(x => x.r))
             .Distinct()
             .ToList();
+    }
+
+    /// <summary>The refs of the right-clicked label itself, without its folded siblings: empty
+    /// for no label and for the detached-HEAD label.</summary>
+    public static IReadOnlyList<GraphMenuRef> ClickedRefs(GraphDecoration? clicked)
+    {
+        var refs = new List<GraphMenuRef>();
+        if (clicked is { } c)
+            Expand(refs, c.Type, c.Label, c.IsLocal, c.RemotesOrNull);
+        return refs;
     }
 
     private static void Expand(List<GraphMenuRef> into, DecorationType type, string label, bool isLocal, string[]? remotes)
@@ -181,7 +194,7 @@ internal static class GraphContextMenu
             },
         });
 
-        var copy = new List<Control>
+        var copy = new List<Control>(DirectCopyItems(t.Clicked ?? [], a))
         {
             new MenuItem
             {
@@ -196,6 +209,43 @@ internal static class GraphContextMenu
         };
 
         return Join(refs, commit, history, copy);
+    }
+
+    /// <summary>The direct copy items for the right-clicked label: its local branch name, else its
+    /// remote branch (one item, or one per remote when it sits on several), else its tag name.</summary>
+    private static List<Control> DirectCopyItems(IReadOnlyList<GraphMenuRef> clicked, IGraphMenuActions a)
+    {
+        var items = new List<Control>();
+        if (clicked.Any(r => r.Type == DecorationType.LocalBranch))
+        {
+            var name = clicked.First(r => r.Type == DecorationType.LocalBranch).Name;
+            items.Add(MenuLeaf("Copy branch name", () => a.Copy(name)));
+            return items;
+        }
+
+        var remotes = clicked.Where(r => r.Type == DecorationType.RemoteBranch).ToList();
+        if (remotes.Count == 1)
+        {
+            var name = remotes[0].DisplayName;
+            items.Add(MenuLeaf("Copy branch name", () => a.Copy(name)));
+        }
+        else if (remotes.Count > 1)
+        {
+            foreach (var r in remotes)
+            {
+                var name = r.DisplayName;
+                var leaf = MenuLeaf($"Copy {BranchMenu.TruncateBranchLabelForMenu(name)}", () => a.Copy(name));
+                if (name.Length > BranchMenu.MenuNameMaxChars)
+                    ToolTip.SetTip(leaf, name);
+                items.Add(leaf);
+            }
+        }
+        else if (clicked.Any(r => r.Type == DecorationType.Tag))
+        {
+            var name = clicked.First(r => r.Type == DecorationType.Tag).Name;
+            items.Add(MenuLeaf("Copy tag name", () => a.Copy(name)));
+        }
+        return items;
     }
 
     /// <summary>The submenu for one ref. <paramref name="nested"/> holds the remote branches of
@@ -218,7 +268,7 @@ internal static class GraphContextMenu
                 foreach (var n in nested)
                     items.Add(NestedRemoteSubmenu(n, canMergeIntoCurrent, t, a));
                 items.Add(new Separator());
-                items.Add(MenuLeaf("Copy name", () => a.Copy(display)));
+                items.Add(MenuLeaf("Copy branch name", () => a.Copy(display)));
                 break;
             case DecorationType.RemoteBranch:
                 if (r.Remote is { } remote)
@@ -231,7 +281,7 @@ internal static class GraphContextMenu
                     items.Add(MenuLeaf("Delete…", () => a.DeleteRemote(remote, r.Name)));
                     items.Add(new Separator());
                 }
-                items.Add(MenuLeaf("Copy name", () => a.Copy(display)));
+                items.Add(MenuLeaf("Copy branch name", () => a.Copy(display)));
                 break;
             case DecorationType.Tag:
                 foreach (var rem in t.ConfiguredRemotes)

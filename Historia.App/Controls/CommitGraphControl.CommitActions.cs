@@ -57,12 +57,14 @@ public sealed partial class CommitGraphControl : IGraphMenuActions
         IReadOnlyList<GitObjectId> multi = _multiSelect.Count > 1
             ? _multiSelect.OrderByDescending(r => r).Select(r => l.Layout.Commits[r].Id).ToList()
             : [];
+        var clickedRefs = GraphContextMenu.ClickedRefs(clicked);
         var target = new GraphMenuTarget(
             l.Layout.Commits[row].Id,
             GraphContextMenu.RefsForRow(rowDecorations, clicked, current),
             current,
             ctx.State.Remotes.Select(r => r.Name).ToList(),
-            multi);
+            multi,
+            clickedRefs);
         return GraphContextMenu.Build(target, this);
     }
 
