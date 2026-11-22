@@ -367,6 +367,15 @@
                             Command="{Binding DiscardAllChangesCommand}">
                         <ctl:IconGlyph Icon="delete" Size="14" ForegroundKey="ColorDanger" />
                     </Button>
+                    <Button x:Name="StageSelectedButton"
+                            Classes="success"
+                            Content="Stage selected"
+                            FontSize="13"
+                            Padding="8,2"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="Stage the checked files"
+                            ToolTip.ShowOnDisabled="True"
+                            Command="{Binding StageCheckedCommand}" />
                     <Button x:Name="StageAllButton"
                             Classes="success"
                             Content="Stage all"
@@ -465,8 +474,13 @@
                                                   IsVisible="{Binding ShowSelectedItems}"
                                                   Command="{Binding IgnoreSelectedCommand}" />
                                         <Separator />
-                                        <MenuItem Header="Discard changes"
+                                        <MenuItem Header="Discard changes in file"
                                                   Command="{Binding DiscardCommand}" />
+                                        <MenuItem Header="Discard selected file(s)"
+                                                  IsVisible="{Binding ShowSelectedItems}"
+                                                  Command="{Binding DiscardSelectedCommand}" />
+                                        <MenuItem Header="Discard all changes"
+                                                  Command="{Binding DiscardAllCommand}" />
                                     </ContextMenu>
                                 </Border.ContextMenu>
                                 <Grid ColumnDefinitions="Auto,Auto,*,Auto" Height="24">

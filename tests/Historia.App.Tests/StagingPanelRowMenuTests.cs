@@ -143,13 +143,16 @@ public class StagingPanelRowMenuTests : IDisposable
 
         MenuItem Item(string header) => menu.Items.OfType<MenuItem>().Single(mi => mi.Header?.ToString() == header);
         Assert.Equal(
-            ["Open file location", "Copy path", "Stage file", "Stage selected file(s)", "Ignore file", "Ignore selected file(s)", "Discard changes"],
+            ["Open file location", "Copy path", "Stage file", "Stage selected file(s)", "Ignore file", "Ignore selected file(s)", "Discard changes in file", "Discard selected file(s)", "Discard all changes"],
             menu.Items.OfType<MenuItem>().Select(mi => mi.Header?.ToString()));
         Assert.False(one.ShowSelectedItems);
         Assert.False(Item("Stage selected file(s)").IsVisible);
         Assert.False(Item("Ignore selected file(s)").IsVisible);
         Assert.True(Item("Stage file").IsVisible);
         Assert.True(Item("Ignore file").IsVisible);
+        Assert.True(Item("Discard changes in file").IsVisible);
+        Assert.False(Item("Discard selected file(s)").IsVisible);
+        Assert.True(Item("Discard all changes").IsVisible);
 
         one.IsChecked = true;
         Dispatcher.UIThread.RunJobs();
@@ -157,8 +160,34 @@ public class StagingPanelRowMenuTests : IDisposable
         Assert.True(one.ShowSelectedItems);
         Assert.True(Item("Stage selected file(s)").IsVisible);
         Assert.True(Item("Ignore selected file(s)").IsVisible);
+        Assert.True(Item("Discard selected file(s)").IsVisible);
+        Assert.True(Item("Discard all changes").IsVisible);
         Assert.False(Row(panel, "two.txt").ShowSelectedItems);
         menu.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task Stage_selected_button_follows_checks()
+    {
+        await WriteUntrackedAsync("one.txt", "two.txt");
+        var panel = ShowPanel(out _);
+        var buttons = panel.GetVisualDescendants().OfType<Button>().ToList();
+        var stageSelected = buttons.Single(b => b.Name == "StageSelectedButton");
+        var header = Assert.IsAssignableFrom<Panel>(stageSelected.Parent);
+        var at = header.Children.IndexOf(stageSelected);
+        Assert.Equal(at - 1, header.Children.IndexOf(buttons.Single(b => b.Name == "DiscardAllButton")));
+        Assert.Equal(at + 1, header.Children.IndexOf(buttons.Single(b => b.Name == "StageAllButton")));
+        Assert.False(stageSelected.IsEffectivelyEnabled);
+
+        Row(panel, "one.txt").IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.True(stageSelected.IsEffectivelyEnabled);
+        await ((IAsyncRelayCommand)stageSelected.Command!).ExecuteAsync(null);
+        await WaitUntilAsync(() => _context.State.Status.Staged.Count == 1);
+
+        Assert.Equal(["one.txt"], Paths(_context.State.Status.Staged));
+        Assert.Contains(_context.State.Status.Untracked, f => f.Path == "two.txt");
     }
 
     [AvaloniaFact]
