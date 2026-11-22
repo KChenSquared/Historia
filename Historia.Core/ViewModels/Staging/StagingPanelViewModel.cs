@@ -774,6 +774,77 @@ public sealed partial class StagingPanelViewModel : ViewModelBase
         }
     }
 
+    private const int ListedDiscardFiles = 10;
+
+    /// <summary>Discards the unstaged changes of every checked Changes row and moves checked untracked
+    /// files to the recycle bin, after one confirmation that names the files; staged changes stay.</summary>
+    internal async Task DiscardCheckedAsync()
+    {
+        if (IsStagingBusy || _checkedChanges.Count == 0)
+            return;
+
+        // A check can outlive its file until the next render prunes it, so only rows still in the
+        // status are discarded.
+        var rows = _status.Unstaged.Concat(_status.Untracked)
+            .Where(f => _checkedChanges.Contains(f.Path))
+            .DistinctBy(f => f.Path, StringComparer.Ordinal)
+            .OrderBy(f => f.Path, StringComparer.Ordinal)
+            .ToList();
+        if (rows.Count == 0)
+            return;
+
+        var paths = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var f in rows)
+        {
+            if (seen.Add(f.Path))
+                paths.Add(f.Path);
+            if (f.OldPath is not null && seen.Add(f.OldPath))
+                paths.Add(f.OldPath);
+        }
+        paths.Sort(StringComparer.Ordinal);
+
+        try
+        {
+            if (!await _dialogs.ConfirmDestructiveAsync(
+                "Discard selected files",
+                DiscardCheckedEffect(rows.Select(f => f.Path).ToList()),
+                "Discard"))
+                return;
+            foreach (var p in paths)
+            {
+                _checkedChanges.Remove(p);
+                _checkedStaged.Remove(p);
+            }
+            RefreshSelectionState();
+            if (_ctx.State.OpenDiff?.Path is { } open && seen.Contains(open))
+                _ctx.State.SetOpenDiff(null);
+
+            await Run(DescribeBusy("Discarding", paths.Count), async () =>
+            {
+                await _ctx.Gateway.DiscardAsync(paths, _ctx.Lifetime);
+                return true;
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _notifications.Publish(NotificationSeverity.Error, ex.NotificationMessage("Discard"), ex.NotificationDetails());
+        }
+    }
+
+    /// <summary>The confirmation text for discarding <paramref name="rowPaths"/>: how many files,
+    /// the first ten by path, and what is kept and what cannot be undone.</summary>
+    internal static string DiscardCheckedEffect(IReadOnlyList<string> rowPaths)
+    {
+        var count = rowPaths.Count == 1 ? "1 file" : $"{rowPaths.Count:N0} files";
+        var listed = string.Join("\n", rowPaths.Take(ListedDiscardFiles).Select(p => "  " + p));
+        var more = rowPaths.Count > ListedDiscardFiles ? $"\n  … and {rowPaths.Count - ListedDiscardFiles} more" : "";
+        return $"Discard unstaged changes to {count}?\n\n{listed}{more}\n\n"
+            + "Staged changes are kept. Untracked files are moved to the recycle bin; "
+            + "changes to tracked files cannot be undone.";
+    }
+
     /// <summary>Discards every unstaged change and moves untracked files to the recycle bin, after the user confirms.</summary>
     [RelayCommand(CanExecute = nameof(HasChanges))]
     private async Task DiscardAllChangesAsync()

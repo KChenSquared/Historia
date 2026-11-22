@@ -129,9 +129,17 @@ public sealed partial class FileRowViewModel : StagingPathRowViewModel
     [RelayCommand(CanExecute = nameof(CanRunMenuAction))]
     private Task IgnoreSelectedAsync() => _owner.IgnoreCheckedAsync(IsStaged);
 
+    /// <summary>Discards every checked file of the Changes list after the user confirms.</summary>
+    [RelayCommand(CanExecute = nameof(CanRunMenuAction))]
+    private Task DiscardSelectedAsync() => _owner.DiscardCheckedAsync();
+
+    /// <summary>Discards every file in the Changes list, checked or not, after the user confirms.</summary>
+    public IAsyncRelayCommand DiscardAllCommand => _owner.DiscardAllChangesCommand;
+
     /// <summary>Re-evaluates the menu commands after the panel's busy state changed.</summary>
     internal void NotifyBusyChanged()
     {
+        DiscardSelectedCommand.NotifyCanExecuteChanged();
         StageCommand.NotifyCanExecuteChanged();
         UnstageCommand.NotifyCanExecuteChanged();
         MoveSelectedCommand.NotifyCanExecuteChanged();

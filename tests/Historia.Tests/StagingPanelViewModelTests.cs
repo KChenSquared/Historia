@@ -1042,6 +1042,115 @@ public sealed class StagingPanelViewModelTests : IAsyncDisposable
         Assert.False(vm.DiscardAllChangesCommand.CanExecute(null));
     }
 
+    [Fact]
+    public async Task Discard_checked_confirms_naming_files_and_discards_only_checked()
+    {
+        if (GitMissing) return;
+        var repo = NewRepo();
+        repo.WriteFile("a.txt", "one\ntwo\n");
+        repo.WriteFile("b.txt", "bee\nbop\n");
+        repo.WriteFile("c.txt", "new\n");
+        var ctx = Open(repo);
+        await RefreshUntilAsync(ctx, () => ctx.State.Status.Unstaged.Count == 2 && ctx.State.Status.Untracked.Count == 1);
+        var vm = NewViewModel(ctx);
+        Row(vm.Changes, "a.txt").IsChecked = true;
+        Row(vm.Changes, "c.txt").IsChecked = true;
+        Dialogs.EnqueueConfirmDestructive(true);
+
+        await Row(vm.Changes, "a.txt").DiscardSelectedCommand.ExecuteAsync(null);
+
+        var call = Assert.Single(Dialogs.ConfirmDestructiveCalls);
+        Assert.Equal("Discard selected files", call.Title);
+        Assert.Equal("Discard", call.ConfirmLabel);
+        Assert.Contains("a.txt", call.Effect);
+        Assert.Contains("c.txt", call.Effect);
+        Assert.DoesNotContain("b.txt", call.Effect);
+        Assert.Equal("one\n", File.ReadAllText(System.IO.Path.Combine(repo.Path, "a.txt")).ReplaceLineEndings("\n"));
+        Assert.False(File.Exists(System.IO.Path.Combine(repo.Path, "c.txt")));
+        Assert.Equal("bee\nbop\n", File.ReadAllText(System.IO.Path.Combine(repo.Path, "b.txt")).ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public async Task Discard_checked_declined_changes_nothing()
+    {
+        if (GitMissing) return;
+        var (repo, _, vm) = await ModifiedAsync();
+        Row(vm.Changes, "a.txt").IsChecked = true;
+        Row(vm.Changes, "b.txt").IsChecked = true;
+        Dialogs.EnqueueConfirmDestructive(false);
+
+        await Row(vm.Changes, "a.txt").DiscardSelectedCommand.ExecuteAsync(null);
+
+        Assert.Single(Dialogs.ConfirmDestructiveCalls);
+        Assert.Equal("one\ntwo\n", File.ReadAllText(System.IO.Path.Combine(repo.Path, "a.txt")).ReplaceLineEndings("\n"));
+        Assert.Equal("bee\nbop\n", File.ReadAllText(System.IO.Path.Combine(repo.Path, "b.txt")).ReplaceLineEndings("\n"));
+        Assert.All(Rows(vm.Changes), r => Assert.True(r.IsChecked));
+    }
+
+    [Fact]
+    public async Task Discard_checked_does_not_ask_when_nothing_is_checked()
+    {
+        if (GitMissing) return;
+        var (repo, _, vm) = await ModifiedAsync();
+
+        await Row(vm.Changes, "a.txt").DiscardSelectedCommand.ExecuteAsync(null);
+
+        Assert.Empty(Dialogs.ConfirmDestructiveCalls);
+        Assert.Equal("one\ntwo\n", File.ReadAllText(System.IO.Path.Combine(repo.Path, "a.txt")).ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public async Task Discard_checked_restores_both_halves_of_a_rename()
+    {
+        if (GitMissing) return;
+        var repo = NewRepo();
+        File.Move(System.IO.Path.Combine(repo.Path, "a.txt"), System.IO.Path.Combine(repo.Path, "moved.txt"));
+        var ctx = Open(repo);
+        await RefreshUntilAsync(ctx, () => ctx.State.Status.Unstaged.Any(f => f.OldPath == "a.txt"), "the paired rename");
+        var vm = NewViewModel(ctx);
+        var row = Row(vm.Changes, "moved.txt");
+        row.IsChecked = true;
+        Dialogs.EnqueueConfirmDestructive(true);
+
+        await row.DiscardSelectedCommand.ExecuteAsync(null);
+
+        Assert.True(File.Exists(System.IO.Path.Combine(repo.Path, "a.txt")));
+        Assert.False(File.Exists(System.IO.Path.Combine(repo.Path, "moved.txt")));
+    }
+
+    [Fact]
+    public void Discard_checked_effect_lists_ten_then_more()
+    {
+        var twelve = Enumerable.Range(1, 12).Select(i => $"f{i:00}.txt").ToList();
+
+        var effect = StagingPanelViewModel.DiscardCheckedEffect(twelve);
+
+        Assert.Contains("12 files", effect);
+        Assert.Equal(10, effect.Split('\n').Count(l => l.StartsWith("  f", StringComparison.Ordinal)));
+        Assert.Contains("  … and 2 more", effect);
+        Assert.DoesNotContain("f11.txt", effect);
+
+        var one = StagingPanelViewModel.DiscardCheckedEffect(["only.txt"]);
+        Assert.Contains("1 file?", one);
+        Assert.DoesNotContain("more", one);
+    }
+
+    [Fact]
+    public async Task Row_discard_all_is_the_panel_discard_all()
+    {
+        if (GitMissing) return;
+        var (repo, _, vm) = await ModifiedAsync();
+        var row = Row(vm.Changes, "a.txt");
+        row.IsChecked = true;
+        Dialogs.EnqueueConfirmDestructive(true);
+
+        Assert.Same(vm.DiscardAllChangesCommand, row.DiscardAllCommand);
+        await row.DiscardAllCommand.ExecuteAsync(null);
+
+        Assert.Equal("one\n", File.ReadAllText(System.IO.Path.Combine(repo.Path, "a.txt")).ReplaceLineEndings("\n"));
+        Assert.Equal("bee\n", File.ReadAllText(System.IO.Path.Combine(repo.Path, "b.txt")).ReplaceLineEndings("\n"));
+    }
+
     // ── Abort and stash ──
 
     [Fact]
