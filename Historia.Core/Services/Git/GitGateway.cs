@@ -360,20 +360,35 @@ public sealed partial class GitGateway(
         if (!options.Tags)
         {
             await RunNetworkAsync(args, "Fetch", SelfOperationKind.GitDirectoryOnly, remote, progress, ct, options.Background).ConfigureAwait(false);
+            ForgetReplacedTags(remote, options);
             return;
         }
 
         try
         {
             await RunNetworkAsync([.. args, "--tags"], "Fetch", SelfOperationKind.GitDirectoryOnly, remote, progress, ct, options.Background).ConfigureAwait(false);
+            context.State.RecordTagFetch(remote, []);
+            ForgetReplacedTags(remote, options);
         }
         catch (HistoriaGitException ex) when (ex.Kind == GitErrorKind.TagConflict)
         {
+            // An empty list would read as "every tag matched", so a conflict whose tags could not
+            // be named records nothing.
+            var refused = GitErrorClassifier.ClobberedTags(ex.Details);
+            if (refused.Count > 0)
+                context.State.RecordTagFetch(remote, refused);
+
             // Git applies a fetch's ref updates together, so one refused tag also holds back every
             // branch. Fetching again without --tags lands the branches; the tag is still reported.
             await RunNetworkAsync(args, "Fetch", SelfOperationKind.GitDirectoryOnly, remote, progress, ct, options.Background).ConfigureAwait(false);
             throw;
         }
+    }
+
+    private void ForgetReplacedTags(string remote, GitFetchOptions options)
+    {
+        if (options.ReplaceTags.Count > 0)
+            context.State.ForgetDivergentTags(remote, options.ReplaceTags);
     }
 
     /// <summary>The refspec that overwrites local tag <paramref name="tag"/> with the remote's.</summary>

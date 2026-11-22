@@ -51,6 +51,7 @@ public sealed class RepositoryStateService : IRepositoryStateService, IAsyncDisp
     private IReadOnlyList<BranchInfo> _branches = [];
     private IReadOnlyList<TagInfo> _tags = [];
     private IReadOnlyList<RemoteInfo> _remotes = [];
+    private IReadOnlyList<TagDivergence> _divergentTags = [];
     private long _stashStamp;
     // The HEAD identity the last refs raise was computed against. The status refresh also writes
     // _repository, so comparing against that would hide a HEAD move it saw first.
@@ -70,6 +71,7 @@ public sealed class RepositoryStateService : IRepositoryStateService, IAsyncDisp
     public event EventHandler<RevealCommitEventArgs>? RevealCommitRequested;
     public event EventHandler<CommitMessageProposedEventArgs>? CommitMessageProposed;
     public event EventHandler<RefsChangedEventArgs>? RefsChanged;
+    public event EventHandler? DivergentTagsChanged;
     public event EventHandler<ProfileChangedEventArgs>? ActiveProfileChanged;
     public event EventHandler<OperationStateChangedEventArgs>? OperationStateChanged;
     public event EventHandler<OpenDiffChangedEventArgs>? OpenDiffChanged;
@@ -117,6 +119,7 @@ public sealed class RepositoryStateService : IRepositoryStateService, IAsyncDisp
     public IReadOnlyList<TagInfo> Tags { get { lock (_sync) return _tags; } }
     public IReadOnlyList<RemoteInfo> Remotes { get { lock (_sync) return _remotes; } }
     public long StashStamp { get { lock (_sync) return _stashStamp; } }
+    public IReadOnlyList<TagDivergence> DivergentTags { get { lock (_sync) return _divergentTags; } }
     public GitObjectId? SelectedCommitId { get { lock (_sync) return _selectedCommitId; } }
     public IReadOnlyList<string> SelectedPaths { get { lock (_sync) return _selectedPaths; } }
     public DiffRequest? OpenDiff { get { lock (_sync) return _openDiff; } }
@@ -161,6 +164,59 @@ public sealed class RepositoryStateService : IRepositoryStateService, IAsyncDisp
 
         if (flipped)
             HandleConflictSessionFlipped(nowActive, closedCleared);
+    }
+
+    public void RecordTagFetch(string remote, IReadOnlyList<string> refused)
+    {
+        var recorded = refused.Distinct(StringComparer.Ordinal).Select(t => new TagDivergence(t, remote, null));
+        ReplaceDivergentTags(all => all.Where(d => d.Remote != remote).Concat(recorded));
+    }
+
+    public void ForgetDivergentTags(string remote, IReadOnlyList<string> tags)
+        => ReplaceDivergentTags(all => all.Where(d => d.Remote != remote || !tags.Contains(d.Tag, StringComparer.Ordinal)));
+
+    private void ReplaceDivergentTags(Func<IReadOnlyList<TagDivergence>, IEnumerable<TagDivergence>> change)
+    {
+        lock (_sync)
+        {
+            var next = OrderDivergentTags(change(_divergentTags));
+            if (SameDivergences(_divergentTags, next))
+                return;
+            _divergentTags = next;
+        }
+
+        Raise(() => DivergentTagsChanged?.Invoke(this, EventArgs.Empty));
+    }
+
+    private static IReadOnlyList<TagDivergence> OrderDivergentTags(IEnumerable<TagDivergence> entries)
+        => [.. entries.OrderBy(d => d.Tag, StringComparer.Ordinal).ThenBy(d => d.Remote, StringComparer.Ordinal)];
+
+    // Compares which tags differ on which remote; a captured local target is bookkeeping, not a change.
+    private static bool SameDivergences(IReadOnlyList<TagDivergence> a, IReadOnlyList<TagDivergence> b)
+        => a.Count == b.Count && a.Zip(b).All(p => p.First.Tag == p.Second.Tag && p.First.Remote == p.Second.Remote);
+
+    /// <summary>Fills the captured local target of each entry the new tag list covers and drops the
+    /// entries whose tag is gone or moved, or whose remote no longer exists. Caller holds <c>_sync</c>.</summary>
+    private bool PruneDivergentTagsLocked(IReadOnlyList<TagInfo> tags, IReadOnlyList<RemoteInfo> remotes)
+    {
+        if (_divergentTags.Count == 0)
+            return false;
+
+        var targets = tags.ToDictionary(t => t.Name, t => t.TargetCommitId, StringComparer.Ordinal);
+        var kept = new List<TagDivergence>(_divergentTags.Count);
+        foreach (var d in _divergentTags)
+        {
+            if (!remotes.Any(r => r.Name == d.Remote) || !targets.TryGetValue(d.Tag, out var target))
+                continue;
+            if (d.LocalTarget is null)
+                kept.Add(d with { LocalTarget = target });
+            else if (d.LocalTarget.Value.Equals(target))
+                kept.Add(d);
+        }
+
+        var changed = kept.Count != _divergentTags.Count;
+        _divergentTags = kept;
+        return changed;
     }
 
     public void SetConflictResolverClosed(bool closed)
@@ -494,12 +550,18 @@ public sealed class RepositoryStateService : IRepositoryStateService, IAsyncDisp
         var tags = await _gateway.GetTagsAsync(ct).ConfigureAwait(false);
 
         bool tagsChanged;
+        bool divergenceChanged;
         lock (_sync)
         {
             // TagInfo is a record — structural comparison.
             tagsChanged = !tags.SequenceEqual(_tags);
             _tags = tags;
+            divergenceChanged = PruneDivergentTagsLocked(tags, _remotes);
         }
+
+        // Before the tags raise, so a surface rebuilding on RefsChanged already sees the pruned list.
+        if (divergenceChanged)
+            Raise(() => DivergentTagsChanged?.Invoke(this, EventArgs.Empty));
 
         // One write after tags complete, so a half-populated ref snapshot is never stored, and only
         // when a ref list changed: an unchanged refresh would rewrite the same snapshot.

@@ -29,16 +29,30 @@ public static class TagConflictPrompt
             return [];
 
         var label = tags.Count == 1 ? $"Replace local {tags[0]}" : "Replace local tags";
-        return [new NotificationAction(label, () => ReplaceAsync(repo, remote, tags, runner, dialogs, notifications))];
+        var divergent = tags.Select(t => new TagDivergence(t, remote, null)).ToList();
+        return [new NotificationAction(label, () => ReplaceAsync(repo, divergent, runner, dialogs, notifications))];
     }
 
-    private static async Task ReplaceAsync(
-        RepositoryContext repo, string remote, IReadOnlyList<string> tags,
+    /// <summary>Replaces each of <paramref name="tags"/> with its remote's: one destructive
+    /// confirmation naming every tag and remote, then one forced-refspec fetch per remote under a
+    /// single network operation. An empty list asks nothing and does nothing.</summary>
+    public static async Task ReplaceAsync(
+        RepositoryContext repo, IReadOnlyList<TagDivergence> tags,
         IRepoNetworkActionRunner runner, IDialogService dialogs, INotificationService notifications)
     {
-        if (!await dialogs.ConfirmDestructiveAsync("Replace local tag — destructive", Effect(remote, tags), "Replace"))
+        if (tags.Count == 0)
+            return;
+
+        var byRemote = tags
+            .GroupBy(t => t.Remote, StringComparer.Ordinal)
+            .Select(g => (Remote: g.Key, Tags: (IReadOnlyList<string>)[.. g.Select(t => t.Tag).Distinct(StringComparer.Ordinal)]))
+            .ToList();
+        var count = byRemote.Sum(g => g.Tags.Count);
+
+        var title = count == 1 ? "Replace local tag — destructive" : "Replace local tags — destructive";
+        if (!await dialogs.ConfirmDestructiveAsync(title, Effect(tags), "Replace"))
         {
-            AppLog.Write(AppLogLevel.Info, "declined", $"Replace of tags {string.Join(", ", tags)} from {remote} declined");
+            AppLog.Write(AppLogLevel.Info, "declined", $"Replace of {count} local tag(s) declined");
             return;
         }
 
@@ -46,10 +60,10 @@ public static class TagConflictPrompt
         {
             await runner.RunExclusiveAsync(repo, "Fetch", async (progress, ct) =>
             {
-                await repo.Gateway.FetchAsync(remote, new GitFetchOptions { ReplaceTags = tags }, progress, ct);
-                notifications.Publish(NotificationSeverity.Success, tags.Count == 1
-                    ? $"Replaced {tags[0]} with {remote}'s."
-                    : $"Replaced {tags.Count} tags with {remote}'s.");
+                foreach (var (remote, names) in byRemote)
+                    await repo.Gateway.FetchAsync(remote, new GitFetchOptions { ReplaceTags = names }, progress, ct);
+
+                notifications.Publish(NotificationSeverity.Success, SuccessText(byRemote, count));
             });
         }
         finally
@@ -58,14 +72,25 @@ public static class TagConflictPrompt
         }
     }
 
-    /// <summary>The confirmation text: names the tags and the remote, and what happens to the
+    private static string SuccessText(IReadOnlyList<(string Remote, IReadOnlyList<string> Tags)> byRemote, int count) =>
+        byRemote.Count > 1
+            ? $"Replaced {count} tags."
+            : count == 1
+                ? $"Replaced {byRemote[0].Tags[0]} with {byRemote[0].Remote}'s."
+                : $"Replaced {count} tags with {byRemote[0].Remote}'s.";
+
+    /// <summary>The confirmation text: names the tags and their remotes, and what happens to the
     /// commits the local tags point to now.</summary>
-    internal static string Effect(string remote, IReadOnlyList<string> tags)
+    internal static string Effect(IReadOnlyList<TagDivergence> tags)
     {
+        var remotes = tags.Select(t => t.Remote).Distinct(StringComparer.Ordinal).ToList();
         var one = tags.Count == 1;
-        var names = string.Join(", ", tags.Select(t => $"'{t}'"));
+        var names = remotes.Count == 1
+            ? string.Join(", ", tags.Select(t => $"'{t.Tag}'"))
+            : string.Join(", ", tags.Select(t => $"'{t.Tag}' ({t.Remote})"));
+        var holder = remotes.Count == 1 ? remotes[0] : "the remotes";
         return $"This moves your local {(one ? "tag" : "tags")} {names} to the {(one ? "commit" : "commits")} "
-            + $"{remote} has for {(one ? "it" : "them")}.\n\n"
+            + $"{holder} {(remotes.Count == 1 ? "has" : "have")} for {(one ? "it" : "them")}.\n\n"
             + "The commits they point to now are not deleted, but one that no branch or tag still reaches "
             + "drops out of the graph and can be lost when git cleans up.";
     }
