@@ -61,6 +61,20 @@ public sealed class AppPathsTests : IDisposable
     }
 
     [Fact]
+    public void KeysDirectory_is_under_the_machine_root()
+    {
+        var expected = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Historia", "keys");
+        Assert.Equal(expected, AppPaths.KeysDirectory);
+        Assert.Equal(Path.Combine(AppPaths.MachineDirectory, "keys"), AppPaths.KeysDirectory);
+
+        var dir = Path.Combine(_root, "state");
+        AppPaths.OverrideForTesting(dir);
+        Assert.Equal(Path.Combine(dir, "keys"), AppPaths.KeysDirectory);
+        Assert.Equal(Path.Combine(AppPaths.DataDirectory, "keys"), AppPaths.PortableKeysDirectory);
+    }
+
+    [Fact]
     public void OverrideForTesting_wins_even_after_an_earlier_read_cached_a_result()
     {
         _ = AppPaths.DataDirectory; // force a real resolution + cache
