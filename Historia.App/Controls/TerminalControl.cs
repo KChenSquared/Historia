@@ -6,7 +6,7 @@ namespace Historia.Controls;
 /// bezier routing. Windowed render, pooled brushes/pens, a per-codepoint glyph cache, all
 /// miss-counted through the Core <see cref="RenderResourceCache{TKey,TValue}"/>.
 /// </summary>
-public sealed class TerminalControl : Control
+public sealed partial class TerminalControl : Control
 {
     private const double DefaultFontSize = 13;
     private const int MinGrid = 1;
@@ -34,11 +34,6 @@ public sealed class TerminalControl : Control
     private int _rows = 24;
     private double _scrollOffsetLines;               // 0 = bottom (follow); >0 = scrolled back
     private DispatcherTimer? _resizeDebounce;
-
-    // selection (viewport-absolute line + column)
-    private bool _selecting;
-    private (int Line, int Col)? _selAnchor;
-    private (int Line, int Col)? _selHead;
 
     private IUiTimer? _blinkTimer;
     private bool _blinkOn = true;
@@ -128,6 +123,7 @@ public sealed class TerminalControl : Control
         _pens = new RenderResourceCache<PenKey, IPen>(
             256, k => new ImmutablePen(new ImmutableSolidColorBrush(AvColor.FromUInt32(k.Argb)), k.Thickness));
         _glyphs = new RenderResourceCache<int, GlyphMetric>(4096, ResolveGlyph);
+        _selectedForegrounds = new RenderResourceCache<uint, uint>(1024, SelectedForegroundFor);
 
         _renderBuffer = RenderBuffer;
         _invalidate = InvalidateVisual;
@@ -168,7 +164,8 @@ public sealed class TerminalControl : Control
 
         _session = session;
         _scrollOffsetLines = 0;
-        _selAnchor = _selHead = null;
+        _selection.Clear();
+        EndSelectionDrag();
         _kittyKeysDown.Clear();
         _swallowTextInput = null;
 
@@ -195,6 +192,7 @@ public sealed class TerminalControl : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
+        CloseContextMenu();
         ReleaseHostWindow();
         UpdateBlink();
         ClearRuns();
@@ -252,8 +250,10 @@ public sealed class TerminalControl : Control
         ReleaseHostWindow();
         _blinkTimer?.Dispose();
         _blinkTimer = null;
+        DisposeEdgeScroll();
         _resizeDebounce?.Stop();
         _tornDown = true;
+        CloseContextMenu();
         ClearRuns();
     }
 
@@ -262,6 +262,7 @@ public sealed class TerminalControl : Control
         _themeMode = e.NewTheme;
         _brushes.Clear();
         _pens.Clear();
+        _selectedForegrounds.Clear();
         InvalidateVisual();
     }
 
@@ -494,7 +495,15 @@ public sealed class TerminalControl : Control
         // OnSizeChanged delivers them.
         // TerminalSession.Resize logs its own failures and never throws.
         if (HasUsableSize(Bounds.Size, _cellWidth, _cellHeight))
+        {
+            // Reflow moves cells, so a selection no longer covers the text it was made over.
+            if (_cols != _lastPushedCols)
+            {
+                _lastPushedCols = _cols;
+                ClearSelection();
+            }
             _session?.Resize(_cols, _rows);
+        }
 
         InvalidateVisual();
     }
@@ -508,6 +517,8 @@ public sealed class TerminalControl : Control
 
         var palette = HistoriaPalette.For(_themeMode);
         _frameBgArgb = ArgbOf(palette["term-bg"]);
+        (_frameTermBgRgb, _frameTermFgRgb, _frameSelRgb) = (palette["term-bg"], palette["term-fg"], palette["term-selection"]);
+        _frameSelArgb = ArgbOf(_frameSelRgb);
         dc.FillRectangle(Brush(_frameBgArgb), new Rect(Bounds.Size));
 
         if (_session is null)
@@ -544,12 +555,9 @@ public sealed class TerminalControl : Control
         var dc = _frameDc!;
         var (cols, rows) = (_frameCols, _frameRows);
         var total = view.TotalLines;
-        // The emulator's own viewport top (YDisp) is the authoritative bottom-anchor: it
-        // follows the emulator through scrolls and reflows instead of being re-derived from
-        // the line count.
-        var bottomTop = Math.Clamp(view.ViewportTop, 0, Math.Max(0, total - 1));
-        var top = Math.Clamp(bottomTop - (int)Math.Round(_scrollOffsetLines), 0, bottomTop);
+        var (bottomTop, top) = ViewportLines(view);
         (_frameMetMax, _frameMetValue) = (bottomTop, top);
+        PrepareSelectionFrame(view, total);
 
         for (var screenRow = 0; screenRow < rows; screenRow++)
         {
@@ -561,6 +569,31 @@ public sealed class TerminalControl : Control
 
         DrawCursor(dc, view, top, rows, cols);
         return 0;
+    }
+
+    // The emulator's own viewport top (YDisp) is the authoritative bottom-anchor: it follows the
+    // emulator through scrolls and reflows instead of being re-derived from the line count.
+    // Returns the bottom-anchored top line and the top line after the user's scroll offset.
+    private (int BottomTop, int Top) ViewportLines(ITerminalBufferView view)
+    {
+        var bottomTop = Math.Clamp(view.ViewportTop, 0, Math.Max(0, view.TotalLines - 1));
+        var top = Math.Clamp(bottomTop - (int)Math.Round(_scrollOffsetLines), 0, bottomTop);
+        return (bottomTop, top);
+    }
+
+    // Resolves the selection to this frame's absolute range. A selection made in the other
+    // buffer, or whose start has scrolled out of the scrollback, no longer points at anything.
+    private void PrepareSelectionFrame(ITerminalBufferView view, int total)
+    {
+        if (view.IsAlternateBuffer != _frameWasAlternate)
+        {
+            _frameWasAlternate = view.IsAlternateBuffer;
+            _selection.Clear();
+        }
+
+        _frameSelActive = _selection.TryGetAbsoluteRange(view.TrimmedLines, total, out _frameSelStart, out _frameSelEnd);
+        if (!_frameSelActive && !_selection.IsEmpty)
+            _selection.Clear();
     }
 
     // ── scroll metrics (drives the dock's vertical ScrollBar) ────────────────────────────────
@@ -593,6 +626,7 @@ public sealed class TerminalControl : Control
     {
         var y = screenRow * _cellHeight;
         var defaultBg = _frameBgArgb;
+        int selFrom = 0, selTo = -1;
 
         // Pass A — backgrounds: merge adjacent equal-bg cells into one rect.
         var runStart = 0;
@@ -613,6 +647,15 @@ public sealed class TerminalControl : Control
             haveRun = true;
         }
 
+        // The selection highlight sits between the backgrounds and the text.
+        var hasSel = _frameSelActive
+            && TerminalSelection.RowSpan(_frameSelStart, _frameSelEnd, line, cols, out selFrom, out selTo);
+        if (hasSel)
+        {
+            dc.FillRectangle(Brush(_frameSelArgb),
+                new Rect(selFrom * _cellWidth, y, (selTo - selFrom + 1) * _cellWidth, _cellHeight));
+        }
+
         // Pass B — text runs: merge adjacent equal (fg, flags).
         var b = 0;
         while (b < cols)
@@ -624,7 +667,7 @@ public sealed class TerminalControl : Control
                 continue;
             }
 
-            var (fg, flags) = ResolveFg(cell);
+            var (fg, flags) = ResolveFgAt(cell, b, hasSel, selFrom, selTo);
             var start = b;
             _runTextLength = 0;
             while (b < cols)
@@ -632,7 +675,7 @@ public sealed class TerminalControl : Control
                 var c = view.GetCell(line, b);
                 if (c.Width == 0) { b++; continue; }
                 if (c.CodePoint is 0 or 32) break;
-                var (cfg, cflags) = ResolveFg(c);
+                var (cfg, cflags) = ResolveFgAt(c, b, hasSel, selFrom, selTo);
                 if (cfg != fg || cflags != flags) break;
                 AppendRunText(c);
                 b += Math.Max(1, c.Width);
@@ -801,6 +844,20 @@ public sealed class TerminalControl : Control
         return bg;
     }
 
+    // The cell's foreground, replaced by the selected-text foreground inside the selected columns.
+    private (uint Fg, TerminalCellFlags Flags) ResolveFgAt(
+        in TerminalCellSnapshot cell, int col, bool hasSel, int selFrom, int selTo)
+    {
+        var (fg, flags) = ResolveFg(cell);
+        if (hasSel && col >= selFrom && col <= selTo)
+        {
+            fg = flags.HasFlag(TerminalCellFlags.Hidden)
+                ? HiddenSelectedForeground(ResolveBg(cell))
+                : _selectedForegrounds.Get(fg);
+        }
+        return (fg, flags);
+    }
+
     private (uint Fg, TerminalCellFlags Flags) ResolveFg(TerminalCellSnapshot cell)
     {
         var (_, fg) = ApplyInverse(cell);
@@ -863,7 +920,7 @@ public sealed class TerminalControl : Control
         if (_session is null || string.IsNullOrEmpty(e.Text))
             return;
         _session.Write(System.Text.Encoding.UTF8.GetBytes(e.Text));
-        _scrollOffsetLines = 0;
+        FollowOutputAfterInput();
         e.Handled = true;
     }
 
@@ -876,6 +933,29 @@ public sealed class TerminalControl : Control
             return;
         }
 
+        var mods = ToModifiers(e.KeyModifiers);
+
+        // Terminal-scoped chords the control does NOT claim.
+        if (mods == TerminalModifiers.Control && e.Key == Key.OemTilde) { base.OnKeyDown(e); return; }
+
+        // Copy works in every session state, so the text of a shell's exit message can be copied.
+        // Ctrl+Shift+F stays with the application.
+        if (mods.HasFlag(TerminalModifiers.Control) && mods.HasFlag(TerminalModifiers.Shift)
+            && e.Key is Key.C or Key.V or Key.F)
+        {
+            if (e.Key == Key.C) { CopySelection(); e.Handled = true; }
+            else if (e.Key == Key.V) { if (CanPaste) _ = PasteAsync(); e.Handled = true; }
+            return;
+        }
+
+        // Plain Ctrl+C copies while text is selected; with no selection it is the interrupt.
+        if (mods == TerminalModifiers.Control && e.Key == Key.C && !_selection.IsEmpty)
+        {
+            CopySelection();
+            e.Handled = true;
+            return;
+        }
+
         if (_session.State is TerminalSessionState.Exited)
         {
             if (e.Key is Key.Enter or Key.Return)
@@ -883,18 +963,6 @@ public sealed class TerminalControl : Control
                 RestartRequested?.Invoke(this, EventArgs.Empty);
                 e.Handled = true;
             }
-            return;
-        }
-
-        var mods = ToModifiers(e.KeyModifiers);
-
-        // Terminal-scoped chords the control does NOT claim.
-        if (mods == TerminalModifiers.Control && e.Key == Key.OemTilde) { base.OnKeyDown(e); return; }
-        if (mods.HasFlag(TerminalModifiers.Control) && mods.HasFlag(TerminalModifiers.Shift)
-            && e.Key is Key.C or Key.V or Key.F)
-        {
-            if (e.Key == Key.C) { CopySelection(); e.Handled = true; }
-            else if (e.Key == Key.V) { _ = PasteAsync(); e.Handled = true; }
             return;
         }
 
@@ -909,7 +977,7 @@ public sealed class TerminalControl : Control
             if (!bytes.IsEmpty)
             {
                 _session.Write(bytes);
-                _scrollOffsetLines = 0;
+                FollowOutputAfterInput();
                 e.Handled = true;
                 return;
             }
@@ -922,7 +990,7 @@ public sealed class TerminalControl : Control
             if (ch is not null && KeyEncoder.EncodeControlChar(ch.Value, TerminalModifiers.Control) is { } code)
             {
                 _session.Write(new[] { code });
-                _scrollOffsetLines = 0;
+                FollowOutputAfterInput();
                 e.Handled = true;
                 return;
             }
@@ -935,7 +1003,7 @@ public sealed class TerminalControl : Control
             if (ch is not null && KeyEncoder.EncodeMeta(ch.Value, mods) is { } metaBytes)
             {
                 _session.Write(metaBytes);
-                _scrollOffsetLines = 0;
+                FollowOutputAfterInput();
                 e.Handled = true;
                 return;
             }
@@ -985,7 +1053,7 @@ public sealed class TerminalControl : Control
         if (bytes.Length > 0)
         {
             _session.Write(bytes);
-            _scrollOffsetLines = 0;
+            FollowOutputAfterInput(clearSelection: !IsModifierKey(e.Key));
         }
         _kittyKeysDown[id] = new KittyHeldKey(key, stripped);
         if (textKey)
@@ -1017,6 +1085,19 @@ public sealed class TerminalControl : Control
 
     private TerminalModes ReadModes() => _session?.CurrentModes ?? default;
 
+    // Input the child will see: output follows the bottom again, and a selection no longer
+    // matches what the shell is about to redraw.
+    private void FollowOutputAfterInput(bool clearSelection = true)
+    {
+        _scrollOffsetLines = 0;
+        if (clearSelection)
+            ClearSelection();
+    }
+
+    private static bool IsModifierKey(Key key)
+        => key is Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl
+            or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin;
+
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
@@ -1038,129 +1119,6 @@ public sealed class TerminalControl : Control
         }
         e.Handled = true;
     }
-
-    // ── selection & clipboard ─────────────────────────────────────────────────────
-
-    protected override void OnPointerPressed(PointerPressedEventArgs e)
-    {
-        base.OnPointerPressed(e);
-        Focus();
-        if (_session is null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
-            return;
-
-        // Ctrl+Click opens the active OSC 8 hyperlink. IExternalLauncher itself
-        // enforces absolute http(s) only, so a non-web scheme simply does not open.
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && _session.LastHyperlink is { } url)
-        {
-            _launcher.OpenUrl(url);
-            e.Handled = true;
-            return;
-        }
-
-        var cell = PointToCell(e.GetPosition(this));
-        _selecting = true;
-        _selAnchor = cell;
-        _selHead = cell;
-        e.Pointer.Capture(this);
-        InvalidateVisual();
-    }
-
-    protected override void OnPointerMoved(PointerEventArgs e)
-    {
-        base.OnPointerMoved(e);
-
-        // Phishing mitigation: surface the real OSC 8 target rather than the styled
-        // link text. Per-cell hyperlink hit-testing needs buffer-view support it doesn't have
-        // yet — the active-hyperlink target is shown while one is in effect (named gap).
-        var link = _session?.LastHyperlink;
-        ToolTip.SetTip(this, link);
-
-        if (!_selecting)
-            return;
-        _selHead = PointToCell(e.GetPosition(this));
-        InvalidateVisual();
-    }
-
-    protected override void OnPointerReleased(PointerReleasedEventArgs e)
-    {
-        base.OnPointerReleased(e);
-        if (_selecting)
-        {
-            _selecting = false;
-            e.Pointer.Capture(null);
-        }
-    }
-
-    private (int Line, int Col) PointToCell(Point p)
-    {
-        var col = Math.Clamp((int)(p.X / _cellWidth), 0, Math.Max(0, _cols - 1));
-        var screenRow = Math.Clamp((int)(p.Y / _cellHeight), 0, Math.Max(0, _rows - 1));
-        var line = screenRow; // absolute mapping is resolved at copy time against the buffer view
-        return (line, col);
-    }
-
-    private void CopySelection()
-    {
-        if (_session is null || _selAnchor is null || _selHead is null)
-            return;
-
-        var text = _session.ReadBuffer(view =>
-        {
-            var bottomTop = Math.Clamp(view.ViewportTop, 0, Math.Max(0, view.TotalLines - 1));
-            var top = Math.Clamp(bottomTop - (int)Math.Round(_scrollOffsetLines), 0, bottomTop);
-
-            var (a, b) = Ordered(_selAnchor.Value, _selHead.Value);
-            var sb = new System.Text.StringBuilder();
-            for (var sr = a.Line; sr <= b.Line; sr++)
-            {
-                var absolute = top + sr;
-                var lineText = view.GetLineText(absolute);
-                var from = sr == a.Line ? a.Col : 0;
-                var to = sr == b.Line ? b.Col : lineText.Length;
-                from = Math.Clamp(from, 0, lineText.Length);
-                to = Math.Clamp(to, from, lineText.Length);
-                sb.Append(lineText.AsSpan(from, to - from).ToString().TrimEnd());
-                if (sr != b.Line)
-                    sb.Append('\n');
-            }
-            return sb.ToString();
-        });
-
-        if (!string.IsNullOrEmpty(text))
-            TopLevel.GetTopLevel(this)?.Clipboard?.SetTextAsync(text);
-    }
-
-    private async Task PasteAsync()
-    {
-        if (_session is null)
-            return;
-        var clip = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clip is null)
-            return;
-#pragma warning disable CS0618 // GetTextAsync: the replacement extension needs IAsyncDataTransfer, not available on this Avalonia
-        var text = await clip.GetTextAsync();
-#pragma warning restore CS0618
-        if (string.IsNullOrEmpty(text))
-            return;
-
-        var bracketed = _session.ReadBuffer(v => v.IsAlternateBuffer) || BracketedPasteEnabled();
-        if (bracketed)
-        {
-            _session.Write("\x1b[200~"u8);
-            _session.Write(System.Text.Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\r")));
-            _session.Write("\x1b[201~"u8);
-        }
-        else
-        {
-            _session.Write(System.Text.Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\r")));
-        }
-        _scrollOffsetLines = 0;
-    }
-
-    private bool BracketedPasteEnabled() => _session?.BracketedPasteMode ?? false;
-
-    private static ((int Line, int Col) A, (int Line, int Col) B) Ordered((int Line, int Col) x, (int Line, int Col) y)
-        => (x.Line < y.Line || (x.Line == y.Line && x.Col <= y.Col)) ? (x, y) : (y, x);
 
     // ── key mapping ─────────────────────────────────────────────────────────────────────────
 
@@ -1408,6 +1366,7 @@ public sealed class TerminalControl : Control
         _brushes.ResetCounters();
         _pens.ResetCounters();
         _glyphs.ResetCounters();
+        _selectedForegrounds.ResetCounters();
         _runMisses = 0;
     }
 
