@@ -487,6 +487,104 @@ public sealed class RefNavigatorViewModelTests : IAsyncDisposable
         await WaitForAsync(() => repo.Git("rev-parse", "--abbrev-ref", "HEAD").Trim() == "topic", "the checkout");
     }
 
+    // ── tags that differ from a remote ───────────────────────────────────────
+
+    private static string[] Headers(RefTagRowViewModel row) => [.. row.MenuItems.Select(i => i.Header)];
+
+    private async Task<(RepositoryContext Ctx, Rig Rig)> OpenWithTagsAsync(params string[] remotes)
+    {
+        var repo = NewRepo(r =>
+        {
+            r.Git("tag", "v1");
+            r.Git("tag", "v2");
+            foreach (var remote in remotes)
+                r.Git("remote", "add", remote, $"https://example.invalid/{remote}.git");
+        });
+        var ctx = await OpenAsync(repo);
+        var rig = NewRig(ctx);
+        rig.Vm.Tags.ToggleCommand.Execute(null);
+        return (ctx, rig);
+    }
+
+    private static RefTagRowViewModel TagRow(Rig rig, string name)
+        => rig.Vm.Tags.Rows.OfType<RefTagRowViewModel>().Single(r => r.Text == name);
+
+    [Fact]
+    public async Task A_tag_a_remote_holds_elsewhere_is_marked_and_leads_its_menu_with_the_replacement()
+    {
+        var (ctx, rig) = await OpenWithTagsAsync("origin");
+
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+
+        var v1 = TagRow(rig, "v1");
+        Assert.Equal(RefRowTone.Warning, v1.Tone);
+        Assert.True(v1.IsWarning);
+        Assert.Equal("v1 — differs from origin", v1.Tooltip);
+        Assert.Equal(["Replace with remote", "-", "Push v1 to origin", "-", "Delete tag v1"], Headers(v1));
+        var replace = v1.MenuItems[0];
+        Assert.Same(rig.Vm.ReplaceTagCommand, replace.Command);
+        Assert.Equal(new RefTagReplaceTarget(v1.Tag, "origin"), replace.CommandParameter);
+    }
+
+    [Fact]
+    public async Task A_tag_that_matches_keeps_its_menu_and_tone()
+    {
+        var (ctx, rig) = await OpenWithTagsAsync("origin");
+
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+
+        var v2 = TagRow(rig, "v2");
+        Assert.Equal(RefRowTone.Normal, v2.Tone);
+        Assert.Equal("v2", v2.Tooltip);
+        Assert.Equal(["Push v2 to origin", "-", "Delete tag v2"], Headers(v2));
+    }
+
+    [Fact]
+    public async Task A_tag_that_differs_on_two_remotes_offers_one_replacement_per_remote()
+    {
+        var (ctx, rig) = await OpenWithTagsAsync("origin", "upstream");
+
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+        ctx.State.RecordTagFetch("upstream", ["v1"]);
+
+        var v1 = TagRow(rig, "v1");
+        Assert.Equal("v1 — differs from origin, upstream", v1.Tooltip);
+        Assert.Equal(
+            ["Replace with origin", "Replace with upstream", "-", "Push v1 to origin", "Push v1 to upstream", "-", "Delete tag v1"],
+            Headers(v1));
+    }
+
+    [Fact]
+    public async Task The_refresh_button_shows_only_while_a_tag_differs_and_the_section_rebuilds_on_the_change()
+    {
+        var (ctx, rig) = await OpenWithTagsAsync("origin");
+        Assert.False(rig.Vm.Tags.ShowRefreshFromRemote);
+
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+        Assert.True(rig.Vm.Tags.ShowRefreshFromRemote);
+        Assert.True(TagRow(rig, "v1").IsWarning);
+
+        ctx.State.ForgetDivergentTags("origin", ["v1"]);
+        Assert.False(rig.Vm.Tags.ShowRefreshFromRemote);
+        Assert.False(TagRow(rig, "v1").IsWarning);
+    }
+
+    [Fact]
+    public async Task The_replace_and_refresh_commands_put_a_replace_request_on_the_bus()
+    {
+        var (ctx, rig) = await OpenWithTagsAsync("origin");
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+        var requests = new List<RepoNetworkRequest>();
+        rig.Actions.NetworkActionRequested += (_, r) => requests.Add(r);
+
+        rig.Vm.ReplaceTagCommand.Execute(new RefTagReplaceTarget(TagRow(rig, "v1").Tag, "origin"));
+        rig.Vm.Tags.RefreshFromRemoteCommand.Execute(null);
+
+        Assert.Equal(2, requests.Count);
+        Assert.Equal(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, "origin", null, Repo: ctx, Tag: "v1"), requests[0]);
+        Assert.Equal(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, null, null, Repo: ctx), requests[1]);
+    }
+
     // ── destructive commands confirm ─────────────────────────────────────────
 
     [Fact]
