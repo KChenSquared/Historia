@@ -11,9 +11,19 @@ public sealed partial class GraphLayoutService
     /// <see cref="GraphLayout.Commits"/> at the paged reader, and release the resident strings
     /// for the spilled rows. On any IO failure the layout falls back to an in-memory array
     /// rebuilt from the still-resident walk records — correctness never depends on the file.
+    /// <para>
+    /// A returned layout's <see cref="GraphLayout.Commits"/> holds a real row for every one of its
+    /// <see cref="GraphLayout.RowCount"/> rows, with one exception the caller must handle:
+    /// when <paramref name="builtFrom"/> is null (an extend, whose earlier rows are no longer
+    /// in hand) and the cache can no longer serve rows [0, RowCount) from disk or memory, the
+    /// store is left short and the caller builds the layout again from a fresh walk.
+    /// </para>
     /// </summary>
+    /// <param name="builtFrom">The commits <paramref name="result"/> was laid out from, in row
+    /// order, when the caller still holds them.</param>
     private GraphLayoutResult SpillAndSwap(
-        RepositoryContext context, RepoCache cache, bool includeRemotes, GraphLayoutResult result)
+        RepositoryContext context, RepoCache cache, bool includeRemotes, GraphLayoutResult result,
+        IReadOnlyList<RawCommit>? builtFrom = null)
     {
         var rowCount = result.Layout.RowCount;
         var repoPath = context.RepositoryPath;
@@ -67,22 +77,48 @@ public sealed partial class GraphLayoutService
         }
         catch { /* fall through to the in-memory rebuild */ }
 
-        // Disk store unavailable or insufficient — hand back an array assembled from whatever is
-        // confirmed on disk plus the resident pending buffer (cache.Commits alone is not
-        // a valid absolute-row-indexed view once earlier rows have been trimmed).
+        // Disk store unavailable or insufficient. Trap: the store can be dropped or reset by another
+        // writer between the read the layout was built from and this swap, leaving rows that live
+        // only on disk; a layout whose Commits holds fewer rows than RowCount makes painting read
+        // past the end of the store. Never hand one back, and never pad it with stub rows (a
+        // blank row is a wrong row).
+        // The rows the layout was built from are the exact rows it names, so they come first.
+        // Otherwise assemble the array from whatever is confirmed on disk plus the resident
+        // pending buffer (cache.Commits alone is not a valid absolute-row-indexed view once
+        // earlier rows have been trimmed). Only a COMPLETE read of exactly rowCount rows
+        // qualifies — a short one would misalign every row after it.
         // (If the disk rows were id/parents-only, a Recompute re-walks and re-spills.)
-        // Only build the array from a COMPLETE read — a short disk read here
-        // would misalign every row after it, which is strictly worse than leaving the layout's
-        // existing Commits store (already Empty when spill is on) in place for this one frame.
-        var read = ReadWindow(cache, 0, rowCount);
-        if (read.Complete)
+        var rows = builtFrom is { } built && built.Count >= rowCount ? built : null;
+        if (rows is null)
         {
-            var arr = new CommitMetadata[read.Rows.Count];
+            var read = ReadWindow(cache, 0, rowCount);
+            if (read.Complete && read.Rows.Count == rowCount)
+                rows = read.Rows;
+        }
+        if (rows is not null)
+        {
+            var arr = new CommitMetadata[rowCount];
             for (var i = 0; i < arr.Length; i++)
-                arr[i] = read.Rows[i].Metadata;
+                arr[i] = rows[i].Metadata;
             result.Layout.Commits = new ArrayCommitStore(arr);
         }
         return result;
+    }
+
+    /// <summary>Drops the cache's open on-disk store, as another writer resetting it does, so a
+    /// test can reach the state where rows live only on disk and nothing is open to read them.</summary>
+    internal void DropMetaStoreForTesting(RepositoryContext context)
+    {
+        RepoCache? cache;
+        lock (_sync)
+            _caches.TryGetValue(context, out cache);
+        if (cache is null)
+            return;
+        lock (cache.SpillSync)
+        {
+            cache.MetaStore?.Dispose();
+            cache.MetaStore = null;
+        }
     }
 
     /// <summary>Appends rows <paramref name="from"/>..<paramref name="to"/> — always
