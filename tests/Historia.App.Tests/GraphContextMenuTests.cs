@@ -41,6 +41,7 @@ public sealed class GraphContextMenuTests
         public Task DeleteLocal(string name) => Record($"delete-local {name}");
         public Task DeleteRemote(string remote, string name) => Record($"delete-remote {remote} {name}");
         public Task PushTag(string tag, string remote) => Record($"push-tag {tag} {remote}");
+        public Task ReplaceTag(string tag, string remote) => Record($"replace-tag {tag} {remote}");
         public Task DeleteTag(string tag) => Record($"delete-tag {tag}");
         public Task Copy(string text) => Record($"copy {text}");
         public Task CopyMessage(GitObjectId id) => Record($"copy-message {id}");
@@ -67,8 +68,9 @@ public sealed class GraphContextMenuTests
         };
 
     private static GraphMenuTarget Target(IReadOnlyList<GraphMenuRef> refs, string? current = "develop",
-        IReadOnlyList<string>? remotes = null, IReadOnlyList<GitObjectId>? multi = null) =>
-        new(Sha, refs, current, remotes ?? ["origin"], multi ?? []);
+        IReadOnlyList<string>? remotes = null, IReadOnlyList<GitObjectId>? multi = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? divergent = null) =>
+        new(Sha, refs, current, remotes ?? ["origin"], multi ?? [], DivergentTags: divergent);
 
     /// <summary>The target for a right-click on <paramref name="clicked"/>: the row holds
     /// <paramref name="row"/> (just the label when none are given) and the clicked refs come from
@@ -303,6 +305,62 @@ public sealed class GraphContextMenuTests
         foreach (var m in sub.OfType<MenuItem>())
             Click(m);
         Assert.Equal(["push-tag v1 origin", "push-tag v1 upstream", "delete-tag v1", "copy v1"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void A_divergent_tag_submenu_offers_replace_with_remote_first()
+    {
+        var a = new RecordingActions();
+        var divergent = new Dictionary<string, IReadOnlyList<string>> { ["v1"] = ["origin"] };
+        var items = GraphContextMenu.Build(Target(Refs(Deco(DecorationType.Tag, "v1")), divergent: divergent), a);
+
+        var sub = Children(Item(items, "v1 (tag)"));
+        Assert.Equal(["Replace with remote", "Push v1 to origin", "Delete tag v1", "Copy tag name"], Headers(sub));
+        Assert.IsType<Separator>(sub[1]);
+        Assert.IsType<Separator>(sub[3]);
+        Click(Item(sub, "Replace with remote"));
+        Assert.Equal(["replace-tag v1 origin"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void A_tag_divergent_on_two_remotes_offers_one_item_per_remote()
+    {
+        var a = new RecordingActions();
+        var divergent = new Dictionary<string, IReadOnlyList<string>> { ["v1"] = ["origin", "upstream"] };
+        var items = GraphContextMenu.Build(
+            Target(Refs(Deco(DecorationType.Tag, "v1")), remotes: ["origin", "upstream"], divergent: divergent), a);
+
+        var sub = Children(Item(items, "v1 (tag)"));
+        Assert.Equal(
+            ["Replace with origin", "Replace with upstream", "Push v1 to origin", "Push v1 to upstream", "Delete tag v1", "Copy tag name"],
+            Headers(sub));
+        Click(Item(sub, "Replace with upstream"));
+        Assert.Equal(["replace-tag v1 upstream"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void A_matching_tag_submenu_is_unchanged()
+    {
+        var divergent = new Dictionary<string, IReadOnlyList<string>> { ["other"] = ["origin"] };
+        var items = GraphContextMenu.Build(
+            Target(Refs(Deco(DecorationType.Tag, "v1")), remotes: ["origin", "upstream"], divergent: divergent), new RecordingActions());
+
+        var sub = Children(Item(items, "v1 (tag)"));
+        Assert.Equal(["Push v1 to origin", "Push v1 to upstream", "Delete tag v1", "Copy tag name"], Headers(sub));
+        Assert.IsType<Separator>(sub[2]);
+    }
+
+    [AvaloniaFact]
+    public void A_divergent_tag_without_remotes_still_leads_with_its_replacement_and_one_separator()
+    {
+        var divergent = new Dictionary<string, IReadOnlyList<string>> { ["v1"] = ["origin"] };
+        var items = GraphContextMenu.Build(
+            Target(Refs(Deco(DecorationType.Tag, "v1")), remotes: [], divergent: divergent), new RecordingActions());
+
+        var sub = Children(Item(items, "v1 (tag)"));
+        Assert.Equal(["Replace with remote", "Delete tag v1", "Copy tag name"], Headers(sub));
+        Assert.IsType<Separator>(sub[1]);
+        Assert.Equal(5, sub.Count);
     }
 
     [AvaloniaFact]
