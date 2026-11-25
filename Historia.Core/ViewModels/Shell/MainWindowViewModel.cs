@@ -66,10 +66,19 @@ public sealed partial class MainWindowViewModel : ViewModelBase
                 // The git choice comes first, so cancelling it leaves the unsaved work untouched;
                 // a chosen "End git" runs only after the unsaved-work prompt also allows the close.
                 var dialogs = _dialogs;
-                proceed = _runningWrites is not null && LongRunningWrites() is { Count: > 0 } writes
-                    ? await LongRunningGitPrompt.ResolveAsync(
-                        writes, _runningWrites, dialogs, () => UnsavedWorkPrompt.ResolveAsync(work, dialogs))
-                    : await UnsavedWorkPrompt.ResolveAsync(work, dialogs);
+                if (_runningWrites is not null && LongRunningWrites() is { Count: > 0 } writes)
+                {
+                    proceed = await LongRunningGitPrompt.ResolveAsync(
+                        writes, _runningWrites, dialogs, () => UnsavedWorkPrompt.ResolveAsync(work, dialogs));
+                }
+                else
+                {
+                    proceed = await UnsavedWorkPrompt.ResolveAsync(work, dialogs);
+
+                    // Read again: a write can pass the threshold while the unsaved-work prompt is open.
+                    if (proceed && _runningWrites is not null && LongRunningWrites() is { Count: > 0 } late)
+                        proceed = await LongRunningGitPrompt.ResolveAsync(late, _runningWrites, dialogs, () => Task.FromResult(true));
+                }
             }
         }
         catch (Exception ex)

@@ -284,6 +284,26 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task A_write_that_passes_the_threshold_during_the_unsaved_work_prompt_is_asked_about()
+    {
+        var rig = new Rig();
+        rig.Registry.Register(new StubWork("a.txt"));
+        rig.Dialogs.BeforeChoose = title =>
+        {
+            if (title == "Unsaved changes")
+                rig.Writes.Writes.Add(Write(45));
+        };
+        rig.Dialogs.EnqueueChoice(Save);
+        rig.Dialogs.EnqueueChoice(EndGit);
+
+        Assert.Equal(CloseDecision.CancelAndPrompt, rig.Model.EvaluateClose());
+        Assert.True(await rig.Model.ResolveUnsavedWorkAsync());
+
+        Assert.Equal(["Unsaved changes", "Git is still running"], rig.Dialogs.Calls.Select(c => c.Title));
+        Assert.Single(rig.Writes.Ended);
+    }
+
+    [Fact]
     public async Task Cancelling_the_git_prompt_does_not_ask_about_unsaved_work()
     {
         var rig = new Rig();
