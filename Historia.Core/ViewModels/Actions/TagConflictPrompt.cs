@@ -35,11 +35,25 @@ public static class TagConflictPrompt
 
     /// <summary>Replaces each of <paramref name="tags"/> with its remote's: one destructive
     /// confirmation naming every tag and remote, then one forced-refspec fetch per remote under a
-    /// single network operation. An empty list asks nothing and does nothing.</summary>
+    /// single network operation. A tag listed for more than one remote is left out and named in a
+    /// notice: one local tag cannot match two remotes that disagree, so its menu picks the remote.
+    /// An empty list asks nothing and does nothing.</summary>
     public static async Task ReplaceAsync(
         RepositoryContext repo, IReadOnlyList<TagDivergence> tags,
         IRepoNetworkActionRunner runner, IDialogService dialogs, INotificationService notifications)
     {
+        var onSeveralRemotes = tags
+            .GroupBy(t => t.Tag, StringComparer.Ordinal)
+            .Where(g => g.Select(t => t.Remote).Distinct(StringComparer.Ordinal).Count() > 1)
+            .Select(g => (Tag: g.Key, Remotes: g.Select(t => t.Remote).Distinct(StringComparer.Ordinal).ToList()))
+            .ToList();
+        if (onSeveralRemotes.Count > 0)
+        {
+            notifications.Publish(NotificationSeverity.Info, SeveralRemotesText(onSeveralRemotes));
+            var skipped = onSeveralRemotes.Select(t => t.Tag).ToHashSet(StringComparer.Ordinal);
+            tags = [.. tags.Where(t => !skipped.Contains(t.Tag))];
+        }
+
         if (tags.Count == 0)
             return;
 
@@ -71,6 +85,14 @@ public static class TagConflictPrompt
             await repo.State.RefreshAllAsync(repo.Lifetime);
         }
     }
+
+    internal static string SeveralRemotesText(IReadOnlyList<(string Tag, List<string> Remotes)> tags) =>
+        tags.Count == 1
+            ? $"{tags[0].Tag} differs on {JoinRemotes(tags[0].Remotes)}; choose a remote from its menu."
+            : $"{string.Join(", ", tags.Select(t => t.Tag))} differ on more than one remote; choose a remote from each tag's menu.";
+
+    private static string JoinRemotes(List<string> remotes) =>
+        remotes.Count == 2 ? $"{remotes[0]} and {remotes[1]}" : string.Join(", ", remotes);
 
     private static string SuccessText(IReadOnlyList<(string Remote, IReadOnlyList<string> Tags)> byRemote, int count) =>
         byRemote.Count > 1

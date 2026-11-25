@@ -568,6 +568,13 @@ public sealed class RepoNetworkActionRunner : IRepoNetworkActionRunner
 
         // Replacing asks before it takes the gate, and takes the gate itself afterwards; the
         // dialog never holds it.
+        if (op == RepoNetworkAction.ReplaceTags && (request.Remote is null) != (request.Tag is null))
+        {
+            _notifications.Publish(NotificationSeverity.Warning, "No tag or remote to replace from.");
+            AppLog.Write(AppLogLevel.Warn, "invalid_request", "ReplaceTags requested with only one of Remote and Tag specified.");
+            return;
+        }
+
         if (op == RepoNetworkAction.ReplaceTags)
         {
             var selection = repo.State.DivergentTags

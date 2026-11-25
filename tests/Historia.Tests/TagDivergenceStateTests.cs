@@ -138,6 +138,25 @@ public sealed class TagDivergenceStateTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Replacing_a_tag_from_one_remote_keeps_it_marked_for_another()
+    {
+        await using var ctx = _host.Open(_repo.Path);
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+        ctx.State.RecordTagFetch("upstream", ["v1"]);
+        await ctx.State.RefreshRefsAsync();
+
+        // "Replace with origin" moves the local tag, then forgets origin's entry.
+        _repo.WriteFile("a.txt", "two\n").Stage();
+        _repo.Commit("c2");
+        _repo.Git("tag", "-f", "v1");
+        ctx.State.ForgetDivergentTags("origin", ["v1"]);
+        await ctx.State.RefreshRefsAsync();
+
+        Assert.Equal([("v1", "upstream")], Keys(ctx.State));
+        Assert.NotNull(Assert.Single(ctx.State.DivergentTags).LocalTarget);
+    }
+
+    [Fact]
     public async Task Removing_a_remote_drops_its_entries_and_a_refresh_without_changes_raises_nothing()
     {
         await using var ctx = _host.Open(_repo.Path);

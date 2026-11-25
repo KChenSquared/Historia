@@ -809,6 +809,23 @@ public sealed class RepoNetworkErrorRoutingTests
         Assert.Equal("No tags differ from the remote.", info.Message);
     }
 
+    [AvaloniaFact]
+    public async Task ReplaceTags_with_a_remote_but_no_tag_is_refused()
+    {
+        using var fixture = new PushFixture();
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+
+        _ = h.Runner;
+        h.Bus.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, "origin", null, Repo: ctx));
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(0, h.Dialogs.ConfirmDestructiveCalls);
+        var warning = Assert.Single(h.Notify.Published, n => n.Severity == NotificationSeverity.Warning);
+        Assert.Equal("No tag or remote to replace from.", warning.Message);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         for (var i = 0; i < 500 && !condition(); i++)

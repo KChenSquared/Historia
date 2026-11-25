@@ -173,16 +173,22 @@ public sealed class RepositoryStateService : IRepositoryStateService, IAsyncDisp
     }
 
     public void ForgetDivergentTags(string remote, IReadOnlyList<string> tags)
-        => ReplaceDivergentTags(all => all.Where(d => d.Remote != remote || !tags.Contains(d.Tag, StringComparer.Ordinal)));
+        => ReplaceDivergentTags(all => all
+            .Where(d => d.Remote != remote || !tags.Contains(d.Tag, StringComparer.Ordinal))
+            // The same tag on another remote is still recorded as differing, but the local tag just
+            // moved: its captured target is cleared so the next refresh captures the new commit
+            // instead of dropping the entry as a tag that moved locally.
+            .Select(d => tags.Contains(d.Tag, StringComparer.Ordinal) ? d with { LocalTarget = null } : d));
 
     private void ReplaceDivergentTags(Func<IReadOnlyList<TagDivergence>, IEnumerable<TagDivergence>> change)
     {
         lock (_sync)
         {
             var next = OrderDivergentTags(change(_divergentTags));
-            if (SameDivergences(_divergentTags, next))
-                return;
+            var same = SameDivergences(_divergentTags, next);
             _divergentTags = next;
+            if (same)
+                return;
         }
 
         Raise(() => DivergentTagsChanged?.Invoke(this, EventArgs.Empty));

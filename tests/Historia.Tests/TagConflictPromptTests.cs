@@ -88,6 +88,46 @@ public sealed class TagConflictPromptTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_tag_that_differs_on_two_remotes_is_left_out_and_named()
+    {
+        await TagConflictPrompt.ReplaceAsync(null!, [Div("v1", "origin"), Div("v1", "upstream")], _runner, _dialogs, _notifications);
+
+        Assert.Empty(_dialogs.Calls);
+        Assert.Equal(0, _runner.Runs);
+        var notice = Assert.Single(_notifications.Published);
+        Assert.Equal(NotificationSeverity.Info, notice.Severity);
+        Assert.Equal("v1 differs on origin and upstream; choose a remote from its menu.", notice.Message);
+    }
+
+    [Fact]
+    [Trait("tier", "git")]
+    public async Task A_bulk_replace_fetches_only_tags_that_differ_on_one_remote()
+    {
+        var repo = TestRepositoryBuilder.Create();
+        _repos.Add(repo);
+        repo.Git("remote", "add", "origin", "https://example.invalid/origin.git");
+        repo.Git("remote", "add", "upstream", "https://example.invalid/upstream.git");
+        var cli = new InterceptingGitCliService(_host.Cli)
+        {
+            Intercept = r => r.Arguments.Contains("fetch") ? new GitCliResult(0, "", "", GitErrorKind.None, TimeSpan.Zero) : null,
+        };
+        await using var ctx = _host.Open(repo.Path, cli);
+        _dialogs.EnqueueConfirmDestructive(true);
+
+        await TagConflictPrompt.ReplaceAsync(
+            ctx, [Div("v1", "origin"), Div("v1", "upstream"), Div("v2", "origin")], _runner, _dialogs, _notifications);
+
+        Assert.Single(_dialogs.ConfirmDestructiveCalls);
+        var fetch = Assert.Single(cli.Requests, r => r.Arguments.Contains("fetch"));
+        Assert.Contains("origin", fetch.Arguments);
+        Assert.Contains("+refs/tags/v2:refs/tags/v2", fetch.Arguments);
+        Assert.DoesNotContain("+refs/tags/v1:refs/tags/v1", fetch.Arguments);
+        Assert.Equal(
+            ["v1 differs on origin and upstream; choose a remote from its menu.", "Replaced v2 with origin's."],
+            _notifications.Published.Select(n => n.Message));
+    }
+
+    [Fact]
     [Trait("tier", "git")]
     public async Task A_confirmed_replace_asks_once_and_fetches_each_remote_with_forced_refspecs()
     {
