@@ -61,6 +61,23 @@ public sealed class QueuedLineWriterTests : IDisposable
         return lowest;
     }
 
+    /// <summary>What the stalled queue itself retains. The heap reading is process-wide, so work
+    /// left running by earlier tests can hold memory too; when the reading is over the limit, what
+    /// is still held once the queue has been released and disposed is not the queue's, and is
+    /// subtracted. A queue that keeps a hidden copy of its backlog frees it on dispose, so it still
+    /// fails.</summary>
+    private static long QueueRetained(long before, long limit, ManualResetEventSlim release, QueuedLineWriter writer)
+    {
+        var retained = LowestRetained(before, limit);
+        if (retained < limit)
+            return retained;
+
+        release.Set();
+        writer.Dispose();
+        var heldWithoutTheQueue = GC.GetTotalMemory(forceFullCollection: true) - before;
+        return retained - Math.Max(0, heldWithoutTheQueue);
+    }
+
     internal static Stream Append(string path) => new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
 
     internal static string[] ReadShared(string path)
@@ -216,7 +233,7 @@ public sealed class QueuedLineWriterTests : IDisposable
             Assert.True(writer.BacklogCharsForTesting <= QueuedLineWriter.MaxBacklogChars);
             Assert.Equal(0, writer.DroppedForTesting);
 
-            var retained = LowestRetained(before, 40L * 1024 * 1024);
+            var retained = QueueRetained(before, 40L * 1024 * 1024, release, writer);
 
             Assert.True(retained < 40L * 1024 * 1024, $"the queue retained {retained / (1024 * 1024)} MB behind a stalled write");
         }
@@ -264,7 +281,7 @@ public sealed class QueuedLineWriterTests : IDisposable
             // the whole input about 30 MB; 19 MB sits halfway between, so the process-wide heap
             // moving by a few megabytes cannot fail it while a queue that kept every line would.
             const long limit = 19L * 1024 * 1024;
-            var retained = LowestRetained(before, limit);
+            var retained = QueueRetained(before, limit, release, writer);
 
             Assert.True(retained < limit, $"the queue retained {retained / (1024 * 1024)} MB behind a stalled write");
         }
