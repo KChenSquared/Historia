@@ -761,7 +761,8 @@ public sealed partial class StagingPanelViewModel : ViewModelBase
                 _ctx.State.SetOpenDiff(null);
 
             var paths = f.OldPath is not null ? new[] { f.Path, f.OldPath } : new[] { f.Path };
-            await Run(DescribeBusy("Discarding", paths.Length), async () =>
+            // Counted in rows, as the confirm counts them: a rename's two halves are one file.
+            await Run(DescribeBusy("Discarding", 1), async () =>
             {
                 await _ctx.Gateway.DiscardAsync(paths, _ctx.Lifetime);
                 return true;
@@ -820,7 +821,7 @@ public sealed partial class StagingPanelViewModel : ViewModelBase
             if (_ctx.State.OpenDiff?.Path is { } open && seen.Contains(open))
                 _ctx.State.SetOpenDiff(null);
 
-            await Run(DescribeBusy("Discarding", paths.Count), async () =>
+            await Run(DescribeBusy("Discarding", rows.Count), async () =>
             {
                 await _ctx.Gateway.DiscardAsync(paths, _ctx.Lifetime);
                 return true;

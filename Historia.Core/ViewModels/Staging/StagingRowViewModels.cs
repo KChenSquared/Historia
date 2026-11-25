@@ -139,12 +139,12 @@ public sealed partial class FileRowViewModel : StagingPathRowViewModel
     /// <summary>Re-evaluates the menu commands after the panel's busy state changed.</summary>
     internal void NotifyBusyChanged()
     {
-        DiscardSelectedCommand.NotifyCanExecuteChanged();
         StageCommand.NotifyCanExecuteChanged();
         UnstageCommand.NotifyCanExecuteChanged();
         MoveSelectedCommand.NotifyCanExecuteChanged();
         IgnoreCommand.NotifyCanExecuteChanged();
         IgnoreSelectedCommand.NotifyCanExecuteChanged();
+        DiscardSelectedCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>True when the row is checked: the menu then offers the "selected" items too.</summary>

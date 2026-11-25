@@ -1100,6 +1100,32 @@ public sealed class StagingPanelViewModelTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Discard_checked_asks_nothing_while_staging_is_busy()
+    {
+        if (GitMissing) return;
+        var (repo, ctx, vm) = await ModifiedAsync();
+        Row(vm.Changes, "a.txt").IsChecked = true;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = ctx.WithWriteLockAsync(async ct =>
+        {
+            entered.SetResult();
+            await release.Task.WaitAsync(ct);
+        }, label: "Commit");
+        await entered.Task;
+        var stage = vm.StageCheckedCommand.ExecuteAsync(null);
+        Assert.True(vm.IsStagingBusy);
+
+        await vm.DiscardCheckedAsync();
+
+        Assert.Empty(Dialogs.ConfirmDestructiveCalls);
+        release.SetResult();
+        await holder;
+        await stage;
+        Assert.Equal("one\ntwo\n", File.ReadAllText(System.IO.Path.Combine(repo.Path, "a.txt")).ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
     public async Task Discard_checked_restores_both_halves_of_a_rename()
     {
         if (GitMissing) return;
