@@ -50,7 +50,7 @@ public sealed class GitGatewayFetchAllTests : IAsyncDisposable
     }
 
     [Fact]
-    public async Task Fetch_with_All_still_applies_prune_and_tags_per_remote()
+    public async Task Fetch_with_All_still_applies_prune_per_remote_and_tags_from_the_tag_remote_only()
     {
         await using var ctx = _host.Open(_repo.Path);
         var cli = new RecordingGitCliService();
@@ -60,11 +60,13 @@ public sealed class GitGatewayFetchAllTests : IAsyncDisposable
 
         var fetches = cli.Requests.Where(r => r.Arguments.Contains("fetch")).ToList();
         Assert.Equal(2, fetches.Count);
-        Assert.All(fetches, r =>
-        {
-            Assert.Contains("--prune", r.Arguments);
-            Assert.Contains("--tags", r.Arguments);
-        });
+        Assert.All(fetches, r => Assert.Contains("--prune", r.Arguments));
+        // origin is first in config order, so it is the tag remote; upstream brings no tags.
+        var origin = Assert.Single(fetches, r => r.Arguments.Contains("origin"));
+        Assert.Contains("--tags", origin.Arguments);
+        var upstream = Assert.Single(fetches, r => r.Arguments.Contains("upstream"));
+        Assert.Contains("--no-tags", upstream.Arguments);
+        Assert.DoesNotContain("--tags", upstream.Arguments);
     }
 
     [Fact]
