@@ -95,6 +95,8 @@ public class DestructiveConfirmationTests
         // A fetch that forces tag refspecs moves local tags. The lookahead skips `ReplaceTags =>`
         // switch arms and `== ReplaceTags` comparisons, which only name the bus action.
         (new(@"\bReplaceTags\s*=(?![=>])", RegexOptions.Compiled), "fetch with ReplaceTags"),
+        // Overwrites every local tag the remote has.
+        (new(@"\bReplaceAllTags\s*=(?![=>])", RegexOptions.Compiled), "fetch with ReplaceAllTags"),
         // Bounded lookahead (not a full parse) for the Force flag on the same statement, so a
         // plain push (no Force argument at all) never has to sit behind a confirm.
         (new(@"PushAsync\s*\([^;]{0,400}?Force", RegexOptions.Compiled | RegexOptions.Singleline), "force PushAsync"),
@@ -230,6 +232,25 @@ public class DestructiveConfirmationTests
 
         Assert.Single(offenders);
         Assert.Contains("fetch with ReplaceTags", offenders[0]);
+    }
+
+    [Fact]
+    public void Scanner_reports_a_fetch_of_every_tag_with_no_confirm()
+    {
+        const string fixture = """
+            public sealed class FixtureRunner
+            {
+                private async Task SyncAsync(string remote)
+                {
+                    await _gateway.FetchAsync(remote, new GitFetchOptions { ReplaceAllTags = true }, null);
+                }
+            }
+            """;
+
+        var offenders = FindUnconfirmedCallSites("Fixture.cs", fixture);
+
+        Assert.Single(offenders);
+        Assert.Contains("fetch with ReplaceAllTags", offenders[0]);
     }
 
     [Fact]

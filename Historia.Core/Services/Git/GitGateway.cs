@@ -354,13 +354,26 @@ public sealed partial class GitGateway(
             return;
         }
 
+        // Tags come from one remote per repository. Every other remote is fetched with --no-tags,
+        // so it neither brings tags nor, by git's tag following, adds the ones its commits carry.
+        var isTagRemote = string.Equals(
+            await TagRemote.ForAsync(context, repoLayout, ct).ConfigureAwait(false), remote, StringComparison.Ordinal);
+
         var args = new List<string> { "fetch", "--progress", remote };
         if (options.Prune) args.Add("--prune");
         args.AddRange(options.ReplaceTags.Select(ForcedTagRefSpec));
-        if (!options.Tags)
+        if (options.ReplaceAllTags)
+            args.Add(AllTagsRefSpec);
+        if (!isTagRemote)
+            args.Add("--no-tags");
+
+        if (!options.Tags || !isTagRemote || options.ReplaceAllTags)
         {
             await RunNetworkAsync(args, "Fetch", SelfOperationKind.GitDirectoryOnly, remote, progress, ct, options.Background).ConfigureAwait(false);
-            ForgetReplacedTags(remote, options);
+            if (options.ReplaceAllTags)
+                context.State.ClearDivergentTags();
+            else
+                ForgetReplacedTags(remote, options);
             return;
         }
 
@@ -391,6 +404,9 @@ public sealed partial class GitGateway(
             context.State.ForgetDivergentTags(remote, options.ReplaceTags);
     }
 
+    /// <summary>The refspec that overwrites every local tag the remote has with its copy.</summary>
+    internal const string AllTagsRefSpec = "+refs/tags/*:refs/tags/*";
+
     /// <summary>The refspec that overwrites local tag <paramref name="tag"/> with the remote's.</summary>
     internal static string ForcedTagRefSpec(string tag) => "+" + TagRefSpec(tag);
 
@@ -410,9 +426,14 @@ public sealed partial class GitGateway(
     // with another write surfaces naturally as Git's own index lock error.
     public async Task PullAsync(string remote, string branch, GitPullOptions options, IProgress<GitProgress>? progress, CancellationToken ct = default)
     {
+        await ThreadHop.LeaveUiThreadAsync();
+
         var args = new List<string> { "pull", "--progress" };
         args.Add(options.Rebase ? "--rebase" : "--no-rebase");
         if (options.Prune) args.Add("--prune");
+        // A pull's fetch follows tags too; only the tag remote may bring them.
+        if (!string.Equals(await TagRemote.ForAsync(context, repoLayout, ct).ConfigureAwait(false), remote, StringComparison.Ordinal))
+            args.Add("--no-tags");
         if (options.AllowUnrelatedHistories) args.Add("--allow-unrelated-histories");
         args.Add(remote);
         args.Add(branch);

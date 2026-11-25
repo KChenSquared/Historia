@@ -180,6 +180,8 @@ public sealed class RepositoryStateService : IRepositoryStateService, IAsyncDisp
             // instead of dropping the entry as a tag that moved locally.
             .Select(d => tags.Contains(d.Tag, StringComparer.Ordinal) ? d with { LocalTarget = null } : d));
 
+    public void ClearDivergentTags() => ReplaceDivergentTags(_ => []);
+
     private void ReplaceDivergentTags(Func<IReadOnlyList<TagDivergence>, IEnumerable<TagDivergence>> change)
     {
         lock (_sync)

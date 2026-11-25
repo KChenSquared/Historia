@@ -33,6 +33,7 @@ public sealed class RepoLayoutService : IRepoLayoutService, IAsyncDisposable
         public List<GraphColumn> Columns { get; set; } = [];
         public bool GraphWidthPinned { get; set; }
         public bool SshOnly { get; set; }
+        public string? TagRemote { get; set; }
     }
 
     private readonly object _sync = new();
@@ -69,6 +70,7 @@ public sealed class RepoLayoutService : IRepoLayoutService, IAsyncDisposable
                 Columns = ComposeColumns(entry),
                 GraphWidthPinned = entry?.GraphWidthPinned ?? false,
                 SshOnly = entry?.SshOnly ?? false,
+                TagRemote = entry?.TagRemote,
             };
         }
     }
@@ -87,6 +89,7 @@ public sealed class RepoLayoutService : IRepoLayoutService, IAsyncDisposable
                 Columns = ComposeColumns(entry),
                 GraphWidthPinned = entry?.GraphWidthPinned ?? false,
                 SshOnly = entry?.SshOnly ?? false,
+                TagRemote = entry?.TagRemote,
             };
 
             var mutated = mutate(current);
@@ -103,6 +106,7 @@ public sealed class RepoLayoutService : IRepoLayoutService, IAsyncDisposable
                 Columns = MergeWidths(_global, mutated.Columns),
                 GraphWidthPinned = mutated.GraphWidthPinned,
                 SshOnly = mutated.SshOnly,
+                TagRemote = mutated.TagRemote,
             };
             _byKey[key] = next;
             globalSnapshot = _global;
@@ -204,12 +208,13 @@ public sealed class RepoLayoutService : IRepoLayoutService, IAsyncDisposable
 
             foreach (var (k, dto) in file.Repos)
             {
-                // Widths and the pin reset every launch; only SshOnly is carried over.
+                // Widths and the pin reset every launch; SshOnly and the tag remote are carried over.
                 _byKey[k] = new RepoLayout
                 {
                     Columns = _global,
                     GraphWidthPinned = false,
                     SshOnly = dto.SshOnly,
+                    TagRemote = string.IsNullOrEmpty(dto.TagRemote) ? null : dto.TagRemote,
                 };
             }
         }
@@ -235,7 +240,7 @@ public sealed class RepoLayoutService : IRepoLayoutService, IAsyncDisposable
             },
             Repos = _byKey.ToDictionary(
                 kv => kv.Key,
-                kv => new RepoLayoutDto { SshOnly = kv.Value.SshOnly },
+                kv => new RepoLayoutDto { SshOnly = kv.Value.SshOnly, TagRemote = kv.Value.TagRemote },
                 StringComparer.Ordinal),
         };
         _writer.QueueWrite(JsonSerializer.Serialize(file, HistoriaJson.Options));

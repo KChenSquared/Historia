@@ -91,6 +91,10 @@ public interface IRepositoryStateService
     /// <summary>Removes <paramref name="tags"/> from <paramref name="remote"/>'s entries: they now
     /// match the remote.</summary>
     void ForgetDivergentTags(string remote, IReadOnlyList<string> tags);
+
+    /// <summary>Forgets every recorded divergence: the tag remote changed, or every tag was just
+    /// refreshed from it. Raises <see cref="DivergentTagsChanged"/> only when something was recorded.</summary>
+    void ClearDivergentTags();
     void SetSelectedPaths(IReadOnlyList<string> paths);
 
     /// <summary>

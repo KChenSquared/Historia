@@ -138,6 +138,24 @@ public sealed class TagDivergenceStateTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Clearing_raises_once_and_only_when_something_was_recorded()
+    {
+        await using var ctx = _host.Open(_repo.Path);
+        var raises = 0;
+        ctx.State.DivergentTagsChanged += (_, _) => raises++;
+
+        ctx.State.ClearDivergentTags();
+        Assert.Equal(0, raises);
+
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+        raises = 0;
+        ctx.State.ClearDivergentTags();
+
+        Assert.Empty(ctx.State.DivergentTags);
+        Assert.Equal(1, raises);
+    }
+
+    [Fact]
     public async Task Replacing_a_tag_from_one_remote_keeps_it_marked_for_another()
     {
         await using var ctx = _host.Open(_repo.Path);

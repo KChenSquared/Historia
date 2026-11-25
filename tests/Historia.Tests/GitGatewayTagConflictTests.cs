@@ -85,6 +85,76 @@ public sealed class GitGatewayTagConflictTests : IAsyncDisposable
         Assert.Contains("+refs/tags/release/2:refs/tags/release/2", fetch.Arguments);
     }
 
+    [Fact]
+    public async Task A_remote_that_is_not_the_tag_remote_brings_no_tags_and_records_nothing()
+    {
+        using var origin = TestRepositoryBuilder.Create();
+        origin.WriteFile("o.txt", "o").Stage().Commit("origin");
+        _upstream.WriteFile("f.txt", "1").Stage().Commit("one");
+        _upstream.Git("tag", "v1");
+        _local.Git("remote", "add", "origin", origin.Path);
+        _local.Git("remote", "add", "fork", _upstream.Path);
+        _local.Git("fetch", "fork", "--tags");
+        var v1Before = _local.Git("rev-parse", "v1").Trim();
+        _upstream.WriteFile("f.txt", "2").Stage().Commit("two");
+        _upstream.Git("tag", "-f", "v1");
+        _upstream.Git("tag", "fork-only");
+
+        await using var ctx = _host.Open(_local.Path);
+        var gw = MakeGateway(ctx, _host.Provider.GetRequiredService<IGitCliService>());
+
+        // origin is first in config order, so it is the tag remote; fork's moved v1 is no conflict.
+        await gw.FetchAsync("fork", new GitFetchOptions { Tags = true }, progress: null);
+
+        Assert.Equal(_upstream.Git("rev-parse", "main").Trim(), _local.Git("rev-parse", "fork/main").Trim());
+        Assert.Equal(v1Before, _local.Git("rev-parse", "v1").Trim());
+        Assert.DoesNotContain("fork-only", _local.Git("tag", "--list").Split('\n', StringSplitOptions.TrimEntries));
+        Assert.Empty(ctx.State.DivergentTags);
+    }
+
+    [Fact]
+    public async Task A_pull_of_a_remote_that_is_not_the_tag_remote_passes_no_tags()
+    {
+        _local.Git("remote", "add", "origin", "https://example.invalid/origin.git");
+        _local.Git("remote", "add", "fork", "https://example.invalid/fork.git");
+        await using var ctx = _host.Open(_local.Path);
+        var cli = new RecordingGitCliService();
+        var gw = MakeGateway(ctx, cli);
+
+        await gw.PullAsync("fork", "main", new GitPullOptions(), progress: null);
+        await gw.PullAsync("origin", "main", new GitPullOptions(), progress: null);
+
+        var pulls = cli.Requests.Where(r => r.Arguments.Contains("pull")).ToList();
+        Assert.Contains("--no-tags", Assert.Single(pulls, p => p.Arguments.Contains("fork")).Arguments);
+        Assert.DoesNotContain("--no-tags", Assert.Single(pulls, p => p.Arguments.Contains("origin")).Arguments);
+    }
+
+    [Fact]
+    public async Task Replacing_all_tags_moves_every_differing_tag_keeps_local_ones_and_clears_divergence()
+    {
+        _upstream.WriteFile("f.txt", "1").Stage().Commit("one");
+        _upstream.Git("tag", "v1");
+        _upstream.Git("tag", "keep");
+        _local.Git("remote", "add", "origin", _upstream.Path);
+        _local.Git("fetch", "origin", "--tags");
+        _local.Git("tag", "mine", "origin/main");
+        _upstream.WriteFile("f.txt", "2").Stage().Commit("two");
+        _upstream.Git("tag", "-f", "v1");
+        _upstream.Git("tag", "-f", "keep");
+        _upstream.Git("tag", "new");
+
+        await using var ctx = _host.Open(_local.Path);
+        ctx.State.RecordTagFetch("origin", ["keep", "v1"]);
+        var gw = MakeGateway(ctx, _host.Provider.GetRequiredService<IGitCliService>());
+
+        await gw.FetchAsync("origin", new GitFetchOptions { ReplaceAllTags = true }, progress: null);
+
+        foreach (var tag in new[] { "v1", "keep", "new" })
+            Assert.Equal(_upstream.Git("rev-parse", tag).Trim(), _local.Git("rev-parse", tag).Trim());
+        Assert.Contains("mine", _local.Git("tag", "--list").Split('\n', StringSplitOptions.TrimEntries));
+        Assert.Empty(ctx.State.DivergentTags);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("-v1")]

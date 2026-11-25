@@ -127,6 +127,106 @@ public sealed class TagConflictPromptTests : IAsyncDisposable
             _notifications.Published.Select(n => n.Message));
     }
 
+    private async Task<(RepositoryContext Ctx, InterceptingGitCliService Cli, IRepoLayoutService Layout)> TwoRemotesAsync()
+    {
+        var repo = TestRepositoryBuilder.Create();
+        _repos.Add(repo);
+        repo.Git("remote", "add", "origin", "https://example.invalid/origin.git");
+        repo.Git("remote", "add", "upstream", "https://example.invalid/upstream.git");
+        var cli = new InterceptingGitCliService(_host.Cli)
+        {
+            Intercept = r => r.Arguments.Contains("fetch") ? new GitCliResult(0, "", "", GitErrorKind.None, TimeSpan.Zero) : null,
+        };
+        var ctx = _host.Open(repo.Path, cli);
+        return (ctx, cli, _host.Provider.GetRequiredService<IRepoLayoutService>());
+    }
+
+    [Fact]
+    [Trait("tier", "git")]
+    public async Task Syncing_the_tag_remote_replaces_only_its_recorded_tags()
+    {
+        var (ctx, cli, layout) = await TwoRemotesAsync();
+        await using var _ = ctx;
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+        _dialogs.EnqueueConfirmDestructive(true);
+
+        await TagConflictPrompt.SyncAsync(ctx, "origin", _runner, _dialogs, _notifications, layout);
+
+        Assert.Single(_dialogs.ConfirmDestructiveCalls);
+        var fetch = Assert.Single(cli.Requests, r => r.Arguments.Contains("fetch"));
+        Assert.Contains("+refs/tags/v1:refs/tags/v1", fetch.Arguments);
+        Assert.DoesNotContain(GitGateway.AllTagsRefSpec, fetch.Arguments);
+    }
+
+    [Fact]
+    [Trait("tier", "git")]
+    public async Task Syncing_the_tag_remote_with_nothing_recorded_says_so()
+    {
+        var (ctx, cli, layout) = await TwoRemotesAsync();
+        await using var _ = ctx;
+
+        await TagConflictPrompt.SyncAsync(ctx, "origin", _runner, _dialogs, _notifications, layout);
+
+        Assert.Empty(_dialogs.Calls);
+        Assert.DoesNotContain(cli.Requests, r => r.Arguments.Contains("fetch"));
+        Assert.Equal("Tags from origin already match.", Assert.Single(_notifications.Published).Message);
+    }
+
+    [Fact]
+    [Trait("tier", "git")]
+    public async Task Syncing_another_remote_warns_and_a_decline_changes_nothing()
+    {
+        var (ctx, cli, layout) = await TwoRemotesAsync();
+        await using var _ = ctx;
+        _dialogs.EnqueueConfirmDestructive(false);
+
+        await TagConflictPrompt.SyncAsync(ctx, "upstream", _runner, _dialogs, _notifications, layout);
+
+        var confirm = Assert.Single(_dialogs.ConfirmDestructiveCalls);
+        Assert.Equal("Sync tags from upstream — destructive", confirm.Title);
+        Assert.Contains("upstream is not this repository's tag remote (origin)", confirm.Effect);
+        Assert.Contains("Local tags it does not have are kept", confirm.Effect);
+        Assert.Equal("Sync tags", confirm.ConfirmLabel);
+        Assert.DoesNotContain(cli.Requests, r => r.Arguments.Contains("fetch"));
+        Assert.Null(layout.Get(ctx.RepositoryPath).TagRemote);
+    }
+
+    [Fact]
+    [Trait("tier", "git")]
+    public async Task Syncing_another_remote_refreshes_every_tag_and_makes_it_the_tag_remote()
+    {
+        var (ctx, cli, layout) = await TwoRemotesAsync();
+        await using var _ = ctx;
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+        _dialogs.EnqueueConfirmDestructive(true);
+
+        await TagConflictPrompt.SyncAsync(ctx, "upstream", _runner, _dialogs, _notifications, layout);
+
+        var fetch = Assert.Single(cli.Requests, r => r.Arguments.Contains("fetch"));
+        Assert.Contains("upstream", fetch.Arguments);
+        Assert.Contains(GitGateway.AllTagsRefSpec, fetch.Arguments);
+        Assert.DoesNotContain("--prune", fetch.Arguments);
+        Assert.Equal("upstream", layout.Get(ctx.RepositoryPath).TagRemote);
+        Assert.Empty(ctx.State.DivergentTags);
+        Assert.Equal("Synced tags from upstream; it is now the tag remote.", Assert.Single(_notifications.Published).Message);
+    }
+
+    [Fact]
+    [Trait("tier", "git")]
+    public async Task Use_for_tags_switches_without_a_dialog_or_a_fetch()
+    {
+        var (ctx, cli, layout) = await TwoRemotesAsync();
+        await using var _ = ctx;
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+
+        await TagConflictPrompt.UseForTagsAsync(ctx, "upstream", layout, _notifications);
+
+        Assert.Empty(_dialogs.Calls);
+        Assert.DoesNotContain(cli.Requests, r => r.Arguments.Contains("fetch"));
+        Assert.Equal("upstream", layout.Get(ctx.RepositoryPath).TagRemote);
+        Assert.Empty(ctx.State.DivergentTags);
+    }
+
     [Fact]
     [Trait("tier", "git")]
     public async Task A_confirmed_replace_asks_once_and_fetches_each_remote_with_forced_refspecs()

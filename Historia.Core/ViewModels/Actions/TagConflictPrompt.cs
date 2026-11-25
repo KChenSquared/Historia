@@ -86,6 +86,70 @@ public static class TagConflictPrompt
         }
     }
 
+    /// <summary>
+    /// Syncs local tags with <paramref name="remote"/>. On the tag remote this replaces the tags
+    /// recorded as differing from it (one confirm, through <see cref="ReplaceAsync"/>), or says they
+    /// already match. On any other remote it warns separately that the remote is not the tag
+    /// remote and that every local tag it has will be refreshed; on yes it overwrites them all,
+    /// adds its new tags, keeps local tags it lacks, and makes it the tag remote.
+    /// </summary>
+    public static async Task SyncAsync(
+        RepositoryContext repo, string remote, IRepoNetworkActionRunner runner, IDialogService dialogs,
+        INotificationService notifications, IRepoLayoutService layout)
+    {
+        var current = await TagRemote.ForAsync(repo, layout).ConfigureAwait(true);
+        if (string.Equals(current, remote, StringComparison.Ordinal))
+        {
+            var recorded = repo.State.DivergentTags.Where(d => d.Remote == remote).ToList();
+            if (recorded.Count == 0)
+            {
+                notifications.Publish(NotificationSeverity.Info, $"Tags from {remote} already match.");
+                return;
+            }
+            await ReplaceAsync(repo, recorded, runner, dialogs, notifications).ConfigureAwait(true);
+            return;
+        }
+
+        if (!await dialogs.ConfirmDestructiveAsync(
+                $"Sync tags from {remote} — destructive", SyncAllEffect(remote, current), "Sync tags").ConfigureAwait(true))
+        {
+            AppLog.Write(AppLogLevel.Info, "declined", $"Sync of every tag from {remote} declined");
+            return;
+        }
+
+        try
+        {
+            await runner.RunExclusiveAsync(repo, "Fetch", async (progress, ct) =>
+            {
+                await repo.Gateway.FetchAsync(remote, new GitFetchOptions { ReplaceAllTags = true }, progress, ct);
+                await layout.UpdateAsync(repo.RepositoryPath, l => l with { TagRemote = remote });
+                repo.State.ClearDivergentTags();
+                notifications.Publish(NotificationSeverity.Success, $"Synced tags from {remote}; it is now the tag remote.");
+            });
+        }
+        finally
+        {
+            await repo.State.RefreshAllAsync(repo.Lifetime);
+        }
+    }
+
+    /// <summary>Makes <paramref name="remote"/> the tag remote without fetching. Nothing moves, so
+    /// nothing is confirmed; the next fetch of it records any tag that differs.</summary>
+    public static async Task UseForTagsAsync(
+        RepositoryContext repo, string remote, IRepoLayoutService layout, INotificationService notifications)
+    {
+        await layout.UpdateAsync(repo.RepositoryPath, l => l with { TagRemote = remote }).ConfigureAwait(true);
+        repo.State.ClearDivergentTags();
+        notifications.Publish(NotificationSeverity.Info, $"Tags are now fetched from {remote}.");
+    }
+
+    /// <summary>The separate warning for syncing a remote that is not the tag remote.</summary>
+    internal static string SyncAllEffect(string remote, string? current) =>
+        $"{remote} is not this repository's tag remote{(current is null ? "" : $" ({current})")}. "
+        + $"Every local tag {remote} has is replaced with its copy, its new tags are added, and {remote} "
+        + "becomes the tag remote. Local tags it does not have are kept.\n\n"
+        + "A commit that only the old tags reached drops out of the graph and can be lost when git cleans up.";
+
     internal static string SeveralRemotesText(IReadOnlyList<(string Tag, List<string> Remotes)> tags) =>
         tags.Count == 1
             ? $"{tags[0].Tag} differs on {JoinRemotes(tags[0].Remotes)}; choose a remote from its menu."

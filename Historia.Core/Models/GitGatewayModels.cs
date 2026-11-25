@@ -42,6 +42,10 @@ public sealed record GitFetchOptions
     /// these tags, each with a forced refspec, so the user must have confirmed the replacement.</summary>
     public IReadOnlyList<string> ReplaceTags { get; init; } = [];
 
+    /// <summary>Overwrites every local tag with the remote's copy (<c>+refs/tags/*:refs/tags/*</c>)
+    /// and adds its new tags; local tags the remote lacks are kept. The user must have confirmed it.</summary>
+    public bool ReplaceAllTags { get; init; }
+
     /// <summary>this fetch is an auto-fetch, not a user-initiated one. Routing must not
     /// raise the switch-to-Local-config fallback (that prompt is user-ops only); the
     /// caller swallows failures quietly.</summary>
