@@ -59,8 +59,10 @@ public sealed class RefNavigatorViewModelTests : IAsyncDisposable
         {
             Workspace.Set(focused);
             Vm = new RefNavigatorViewModel(Workspace, Nav, Dialogs, Notifications, stashes ?? Stashes, Submodules, Worktrees,
-                Cache, Actions, ui ?? new ImmediateUiDispatcher(), RemoteDialogs);
+                Cache, Actions, ui ?? new ImmediateUiDispatcher(), RemoteDialogs, Layout);
         }
+
+        public RepoLayoutService Layout { get; } = new();
 
         public FakeWorkspace Workspace { get; } = new();
         public NavigationBus Nav { get; } = new();
@@ -554,23 +556,41 @@ public sealed class RefNavigatorViewModelTests : IAsyncDisposable
             Headers(v1));
     }
 
+    private static RefFolderRowViewModel RemoteRow(Rig rig, string name)
+        => rig.Vm.Remotes.Rows.OfType<RefFolderRowViewModel>().Single(r => r.IsRemoteRoot && r.Segment == name);
+
     [Fact]
-    public async Task The_refresh_button_shows_only_while_a_tag_differs_and_the_section_rebuilds_on_the_change()
+    public async Task The_tag_remote_row_shows_the_sync_icon_only_while_its_tags_differ()
     {
-        var (ctx, rig) = await OpenWithTagsAsync("origin");
-        Assert.False(rig.Vm.Tags.ShowRefreshFromRemote);
+        var (ctx, rig) = await OpenWithTagsAsync("origin", "upstream");
+        Assert.True(RemoteRow(rig, "origin").IsTagRemote);
+        Assert.False(RemoteRow(rig, "upstream").IsTagRemote);
+        Assert.False(RemoteRow(rig, "origin").ShowSyncTags);
 
         ctx.State.RecordTagFetch("origin", ["v1"]);
-        Assert.True(rig.Vm.Tags.ShowRefreshFromRemote);
+        Assert.True(RemoteRow(rig, "origin").ShowSyncTags);
+        Assert.Equal("Sync tags from origin", RemoteRow(rig, "origin").SyncTagsTooltip);
+        Assert.False(RemoteRow(rig, "upstream").ShowSyncTags);
         Assert.True(TagRow(rig, "v1").IsWarning);
 
         ctx.State.ForgetDivergentTags("origin", ["v1"]);
-        Assert.False(rig.Vm.Tags.ShowRefreshFromRemote);
+        Assert.False(RemoteRow(rig, "origin").ShowSyncTags);
         Assert.False(TagRow(rig, "v1").IsWarning);
     }
 
     [Fact]
-    public async Task The_replace_and_refresh_commands_put_a_replace_request_on_the_bus()
+    public async Task Switching_the_tag_remote_moves_the_marker()
+    {
+        var (ctx, rig) = await OpenWithTagsAsync("origin", "upstream");
+
+        await rig.Layout.UpdateAsync(ctx.RepositoryPath, l => l with { TagRemote = "upstream" });
+
+        Assert.False(RemoteRow(rig, "origin").IsTagRemote);
+        Assert.True(RemoteRow(rig, "upstream").IsTagRemote);
+    }
+
+    [Fact]
+    public async Task The_replace_and_sync_commands_put_requests_on_the_bus()
     {
         var (ctx, rig) = await OpenWithTagsAsync("origin");
         ctx.State.RecordTagFetch("origin", ["v1"]);
@@ -578,11 +598,12 @@ public sealed class RefNavigatorViewModelTests : IAsyncDisposable
         rig.Actions.NetworkActionRequested += (_, r) => requests.Add(r);
 
         rig.Vm.ReplaceTagCommand.Execute(new RefTagReplaceTarget(TagRow(rig, "v1").Tag, "origin"));
-        rig.Vm.Tags.RefreshFromRemoteCommand.Execute(null);
+        RemoteRow(rig, "origin").SyncTagsCommand.Execute(null);
 
-        Assert.Equal(2, requests.Count);
-        Assert.Equal(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, "origin", null, Repo: ctx, Tag: "v1"), requests[0]);
-        Assert.Equal(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, null, null, Repo: ctx), requests[1]);
+        Assert.Equal(
+            [new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, "origin", null, Repo: ctx, Tag: "v1"),
+             new RepoNetworkRequest(RepoNetworkAction.SyncTags, "origin", null, Repo: ctx)],
+            requests);
     }
 
     // ── destructive commands confirm ─────────────────────────────────────────

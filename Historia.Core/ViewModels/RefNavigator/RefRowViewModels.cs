@@ -53,9 +53,15 @@ public sealed class RefFolderRowViewModel : RefRowViewModel
         string tooltip,
         RemoteInfo? remote = null,
         bool isRemoteRoot = false,
-        int cloudNumber = 0)
+        int cloudNumber = 0,
+        bool isTagRemote = false,
+        bool hasDivergentTags = false)
         : base(host)
     {
+        IsTagRemote = isTagRemote && remote is not null;
+        ShowSyncTags = IsTagRemote && hasDivergentTags;
+        SyncTagsTooltip = $"Sync tags from {segment}";
+        SyncTagsCommand = new RelayCommand(() => host.SyncTags(segment));
         Section = section;
         Segment = segment;
         Path = path;
@@ -107,6 +113,17 @@ public sealed class RefFolderRowViewModel : RefRowViewModel
 
     /// <summary>The cloud's number as text, empty for a plain cloud.</summary>
     public string CloudNumberText => CloudNumber > 0 ? CloudNumber.ToString(CultureInfo.InvariantCulture) : "";
+
+    /// <summary>True when this remote is the repository's tag remote: fetches bring tags from it only.</summary>
+    public bool IsTagRemote { get; }
+
+    /// <summary>True on the tag remote while local tags are recorded as differing from it.</summary>
+    public bool ShowSyncTags { get; }
+
+    public string SyncTagsTooltip { get; }
+
+    /// <summary>Replaces the tags that differ from this remote; the network runner confirms first.</summary>
+    public IRelayCommand SyncTagsCommand { get; }
 }
 
 /// <summary>A plain leaf: a message such as "Loading…", the detached HEAD, or an action row.</summary>

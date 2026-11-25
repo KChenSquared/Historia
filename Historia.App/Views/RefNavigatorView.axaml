@@ -102,21 +102,13 @@
                                                FontSize="10"
                                                Margin="8,0,6,0"
                                                Text="{Binding Caret}" />
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Classes="text muted"
-                                                   FontSize="11"
-                                                   FontWeight="SemiBold"
-                                                   LetterSpacing="0.4"
-                                                   VerticalAlignment="Center"
-                                                   Text="{Binding HeaderText}" />
-                                        <Button Classes="ref-icon"
-                                                Margin="4,0,0,0"
-                                                IsVisible="{Binding ShowRefreshFromRemote}"
-                                                Command="{Binding RefreshFromRemoteCommand}"
-                                                ToolTip.Tip="Refresh from remote">
-                                            <ctl:IconGlyph Icon="refresh" Size="14" ForegroundKey="ColorTextMuted" />
-                                        </Button>
-                                    </StackPanel>
+                                    <TextBlock Grid.Column="1"
+                                               Classes="text muted"
+                                               FontSize="11"
+                                               FontWeight="SemiBold"
+                                               LetterSpacing="0.4"
+                                               VerticalAlignment="Center"
+                                               Text="{Binding HeaderText}" />
                                     <Button Grid.Column="2"
                                             Classes="ref-icon"
                                             IsVisible="{Binding HasAddButton}"
@@ -171,7 +163,7 @@
                                                 ToolTip.Tip="{Binding Tooltip}"
                                                 DataContextChanged="OnFolderDataContextChanged"
                                                 PointerPressed="OnFolderPressed">
-                                            <Grid ColumnDefinitions="Auto,Auto,Auto,*">
+                                            <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto">
                                                 <Border Width="{Binding CaretIndent}" />
                                                 <TextBlock Grid.Column="1"
                                                            Classes="text muted"
@@ -204,6 +196,21 @@
                                                            Classes="text muted"
                                                            FontSize="12"
                                                            Text="{Binding Segment}" />
+                                                <Panel Grid.Column="4"
+                                                       Margin="4,0,2,0"
+                                                       VerticalAlignment="Center"
+                                                       Background="Transparent"
+                                                       IsVisible="{Binding IsTagRemote}"
+                                                       ToolTip.Tip="Tags are fetched from this remote">
+                                                    <ctl:IconGlyph Icon="sell" Size="12" ForegroundKey="ColorTextMuted" />
+                                                </Panel>
+                                                <Button Grid.Column="5"
+                                                        Classes="ref-icon"
+                                                        IsVisible="{Binding ShowSyncTags}"
+                                                        Command="{Binding SyncTagsCommand}"
+                                                        ToolTip.Tip="{Binding SyncTagsTooltip}">
+                                                    <ctl:IconGlyph Icon="sync" Size="14" ForegroundKey="ColorWarning" />
+                                                </Button>
                                             </Grid>
                                         </Border>
                                     </DataTemplate>

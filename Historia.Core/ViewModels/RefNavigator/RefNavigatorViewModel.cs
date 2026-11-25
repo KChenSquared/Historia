@@ -37,6 +37,7 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
     private readonly IWorktreeService _worktrees;
     private readonly IRepoStateCache _repoCache;
     private readonly IRepoActionBus _actions;
+    private readonly IRepoLayoutService? _repoLayout;
     private readonly IUiDispatcher _ui;
     private readonly IRemoteDialogs _remoteDialogs;
 
@@ -79,7 +80,8 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         IReadOnlyList<RemoteInfo>? Remotes,
         IReadOnlyList<TagInfo>? Tags,
         GitObjectId? DetachedHead,
-        IReadOnlyList<TagDivergence>? DivergentTags = null);
+        IReadOnlyList<TagDivergence>? DivergentTags = null,
+        string? TagRemote = null);
 
     // Submodule paths (or AllSubmodulesBusyKey for "Update all") with an Init and update in flight;
     // the row shows a busy label instead of its menu while present.
@@ -96,8 +98,12 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         IRepoStateCache repoCache,
         IRepoActionBus actions,
         IUiDispatcher ui,
-        IRemoteDialogs? remoteDialogs = null)
+        IRemoteDialogs? remoteDialogs = null,
+        IRepoLayoutService? repoLayout = null)
     {
+        _repoLayout = repoLayout;
+        if (_repoLayout is not null)
+            _repoLayout.Changed += OnRepoLayoutChanged;
         _workspace = workspace;
         _nav = nav;
         _dialogs = dialogs;
@@ -219,6 +225,8 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
 
     protected override void OnDisposed()
     {
+        if (_repoLayout is not null)
+            _repoLayout.Changed -= OnRepoLayoutChanged;
         if (_repo is not null)
         {
             _repo.State.RefsChanged -= OnRefsChanged;
@@ -279,6 +287,17 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
 
             RebuildChangedRefSections();
             _ = ReloadPowerToolsAsync(_repo, ++_cacheGen, stashChanged, refsChanged);
+        });
+
+    // A tag remote switch (saved in the layout store) moves the Remotes section's marker and icon.
+    private void OnRepoLayoutChanged(object? sender, RepoLayoutChangedEventArgs e)
+        => _ui.Post(() =>
+        {
+            if (IsDisposed || _repo is not { } repo || e.RepoPath == IRepoLayoutService.GlobalKey)
+                return;
+            if (IRepoLayoutService.KeyFor(e.RepoPath) != IRepoLayoutService.KeyFor(repo.RepositoryPath))
+                return;
+            RebuildChangedRefSections();
         });
 
     private void OnDivergentTagsChanged(object? sender, EventArgs e)
@@ -511,25 +530,30 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         var state = repo.State;
         foreach (var section in (ReadOnlySpan<RefSectionViewModel>)[Local, Remotes, Tags])
         {
-            if (!SameInputs(_builtInputs[(int)section.Kind], InputsFor(section.Kind, state)))
+            if (!SameInputs(_builtInputs[(int)section.Kind], InputsFor(section.Kind, state, CurrentTagRemote(repo))))
                 RebuildSection(section);
         }
     }
 
-    private static RefInputs InputsFor(RefSectionKind kind, IRepositoryStateService state) => kind switch
+    private static RefInputs InputsFor(RefSectionKind kind, IRepositoryStateService state, string? tagRemote) => kind switch
     {
         RefSectionKind.Local => new(state.Branches, null, null,
             state.Repository is { IsHeadDetached: true } info ? info.HeadCommitId : null),
-        RefSectionKind.Remotes => new(state.Branches, state.Remotes, null, null),
+        RefSectionKind.Remotes => new(state.Branches, state.Remotes, null, null, state.DivergentTags, tagRemote),
         _ => new(null, state.Remotes, state.Tags, null, state.DivergentTags),
     };
+
+    /// <summary>The repository's tag remote: the saved one while it exists, else the first remote.</summary>
+    private string? CurrentTagRemote(RepositoryContext repo)
+        => TagRemote.Resolve(_repoLayout?.Get(repo.RepositoryPath).TagRemote, repo.State.Remotes);
 
     private static bool SameInputs(RefInputs a, RefInputs b)
         => SameList(a.Branches, b.Branches)
             && SameList(a.Remotes, b.Remotes)
             && SameList(a.Tags, b.Tags)
             && SameList(a.DivergentTags, b.DivergentTags)
-            && Equals(a.DetachedHead, b.DetachedHead);
+            && Equals(a.DetachedHead, b.DetachedHead)
+            && string.Equals(a.TagRemote, b.TagRemote, StringComparison.Ordinal);
 
     private static bool SameList<T>(IReadOnlyList<T>? a, IReadOnlyList<T>? b)
         => ReferenceEquals(a, b) || (a is not null && b is not null && a.Count == b.Count && a.SequenceEqual(b));
@@ -552,19 +576,18 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         switch (section.Kind)
         {
             case RefSectionKind.Local:
-                _builtInputs[0] = InputsFor(RefSectionKind.Local, state);
+                _builtInputs[0] = InputsFor(RefSectionKind.Local, state, null);
                 section.SetTitle($"Local Branches ({state.Branches.Count(b => !b.IsRemote)})");
                 section.SetRows(section.IsOpen ? BuildLocalRows(repo, section) : []);
                 break;
             case RefSectionKind.Remotes:
-                _builtInputs[1] = InputsFor(RefSectionKind.Remotes, state);
+                _builtInputs[1] = InputsFor(RefSectionKind.Remotes, state, CurrentTagRemote(repo));
                 section.SetTitle($"Remotes ({state.Remotes.Count})");
                 section.SetRows(section.IsOpen ? BuildRemoteRows(repo, section) : []);
                 break;
             case RefSectionKind.Tags:
-                _builtInputs[2] = InputsFor(RefSectionKind.Tags, state);
+                _builtInputs[2] = InputsFor(RefSectionKind.Tags, state, null);
                 section.SetTitle($"Tags ({state.Tags.Count})");
-                section.SetHasDivergentTags(state.DivergentTags.Count > 0);
                 section.SetRows(section.IsOpen ? BuildTagRows(repo, section) : []);
                 break;
             case RefSectionKind.Stashes:
@@ -656,6 +679,8 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
         // without a remote menu or a number. Rows sort with the numbering's comparer, so a remote's
         // number matches its position among the configured rows.
         var configured = repo.State.Remotes.ToDictionary(r => r.Name, StringComparer.Ordinal);
+        var tagRemote = CurrentTagRemote(repo);
+        var tagRemoteDiffers = repo.State.DivergentTags.Any(d => d.Remote == tagRemote);
         var numbering = RemoteNumbering.From(configured.Keys);
         var byRemote = remote
             .GroupBy(b => b.RemoteName ?? (b.Name.Contains('/') ? b.Name[..b.Name.IndexOf('/')] : "origin"))
@@ -666,7 +691,8 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
             configured.TryGetValue(alias, out var info);
             var open = IsOpen(key, depth: 0);
             rows.Add(new RefFolderRowViewModel(this, RefSectionKind.Remotes, alias, key, depth: 0, open,
-                numbering.TooltipOf(alias), info, isRemoteRoot: true, numbering.NumberOf(alias)));
+                numbering.TooltipOf(alias), info, isRemoteRoot: true, numbering.NumberOf(alias),
+                isTagRemote: alias == tagRemote, hasDivergentTags: alias == tagRemote && tagRemoteDiffers));
             if (open && byRemote.TryGetValue(alias, out var branchesOfRemote))
             {
                 var prefix = alias + "/";
@@ -932,12 +958,12 @@ public sealed partial class RefNavigatorViewModel : ViewModelBase
             RepoNetworkAction.ReplaceTags, target.Remote, null, Repo: repo, Tag: target.Tag.Name));
     }
 
-    /// <summary>Replaces every local tag that differs from a remote's; the network runner confirms once.</summary>
-    internal void RefreshTagsFromRemote()
+    /// <summary>Syncs local tags with <paramref name="remote"/>; the network runner confirms first.</summary>
+    internal void SyncTags(string remote)
     {
         if (_repo is not { } repo)
             return;
-        _actions.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, null, null, Repo: repo));
+        _actions.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.SyncTags, remote, null, Repo: repo));
     }
 
     /// <summary>Deletes a local tag after confirming.</summary>

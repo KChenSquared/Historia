@@ -170,10 +170,11 @@ public sealed partial class RefNavigatorView : UserControl, IDisposable
     {
         if (sender is not Control row)
             return;
-        row.ContextMenu = row.DataContext is RefFolderRowViewModel { Remote: { } remote } && ViewModel.Repository is { } ctx
+        row.ContextMenu = row.DataContext is RefFolderRowViewModel { Remote: { } remote } folder && ViewModel.Repository is { } ctx
             ? new ContextMenu
             {
-                ItemsSource = RemoteMenu.Build(remote, ctx, _dialogs, _notifications, _actions, _launcher, CopyToClipboard),
+                ItemsSource = RemoteMenu.Build(remote, ctx, _dialogs, _notifications, _actions, _launcher, CopyToClipboard,
+                    folder.IsTagRemote),
             }
             : null;
     }

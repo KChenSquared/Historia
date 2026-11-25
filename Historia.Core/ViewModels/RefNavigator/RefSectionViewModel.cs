@@ -64,14 +64,6 @@ public sealed partial class RefSectionViewModel : ObservableObject
     [ObservableProperty]
     public partial string FilterText { get; set; } = "";
 
-    /// <summary>True while a tag differs from a remote's; the Tags header then shows its refresh button.</summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowRefreshFromRemote))]
-    public partial bool HasDivergentTags { get; private set; }
-
-    /// <summary>Whether the header carries the Refresh from remote button.</summary>
-    public bool ShowRefreshFromRemote => Kind == RefSectionKind.Tags && HasDivergentTags;
-
     /// <summary>The section's rows, replaced wholesale on every change.</summary>
     [ObservableProperty]
     public partial IReadOnlyList<RefRowViewModel> Rows { get; private set; }
@@ -79,8 +71,6 @@ public sealed partial class RefSectionViewModel : ObservableObject
     internal bool HasActiveFilter => IsFilterOpen && !string.IsNullOrWhiteSpace(FilterText);
 
     internal void SetTitle(string title) => Title = title;
-
-    internal void SetHasDivergentTags(bool value) => HasDivergentTags = value;
 
     internal void SetRows(IReadOnlyList<RefRowViewModel> rows) => Rows = rows;
 
@@ -123,11 +113,6 @@ public sealed partial class RefSectionViewModel : ObservableObject
     /// <summary>Starts the Add remote flow. Only the Remotes section has the button.</summary>
     [RelayCommand]
     private Task AddRemote() => _host.AddRemoteCommand.ExecuteAsync(null);
-
-    /// <summary>Replaces every tag that differs from a remote's, after one confirmation. Only the
-    /// Tags section has the button.</summary>
-    [RelayCommand]
-    private void RefreshFromRemote() => _host.RefreshTagsFromRemote();
 
     private static string DefaultTitle(RefSectionKind kind) => kind switch
     {

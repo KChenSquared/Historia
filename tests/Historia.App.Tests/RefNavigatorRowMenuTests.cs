@@ -212,46 +212,44 @@ public sealed class RefNavigatorRowMenuTests
     }
 
     [AvaloniaFact]
-    public void The_tags_header_refresh_button_follows_the_divergence_and_does_not_collapse_the_section()
+    public void The_tag_remote_row_shows_its_marker_and_a_sync_button_while_its_tags_differ()
     {
         using var host = new RefNavigatorTestHost(configureRepo: git => git(["tag", "v1"]));
         host.ExpandAllSections();
-        var tags = host.View.ViewModel.Tags;
-        var header = host.SectionHeaders()[2];
         var requests = new List<RepoNetworkRequest>();
         host.Services.GetRequiredService<IRepoActionBus>().NetworkActionRequested += (_, r) => requests.Add(r);
 
-        Button Refresh() => header.GetVisualDescendants().OfType<Button>()
-            .Single(b => ToolTip.GetTip(b)?.ToString() == "Refresh from remote");
-        Assert.False(Refresh().IsVisible);
+        Control OriginRow() => RowWith(host.SectionLists()[1], r => r is RefFolderRowViewModel { IsRemoteRoot: true, Segment: "origin" });
+        Button Sync() => OriginRow().GetVisualDescendants().OfType<Button>()
+            .Single(b => ToolTip.GetTip(b)?.ToString() == "Sync tags from origin");
+        Control Marker() => OriginRow().GetVisualDescendants().OfType<Panel>()
+            .Single(p => ToolTip.GetTip(p)?.ToString() == "Tags are fetched from this remote");
+
+        Assert.True(Marker().IsVisible);
+        Assert.False(Sync().IsVisible);
+        Assert.DoesNotContain(host.SectionHeaders()[2].GetVisualDescendants().OfType<Button>(),
+            b => ToolTip.GetTip(b)?.ToString() == "Refresh from remote");
 
         host.Context.State.RecordTagFetch("origin", ["v1"]);
         host.Settle();
 
-        var button = Refresh();
+        var button = Sync();
         Assert.True(button.IsVisible);
-        var title = header.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == tags.HeaderText);
-        Assert.Same(title.Parent, button.Parent);
-        var siblings = ((Panel)title.Parent!).Children;
-        Assert.Equal(siblings.IndexOf(title) + 1, siblings.IndexOf(button));
-
+        var folder = (RefFolderRowViewModel)OriginRow().DataContext!;
         PointerPressedEventArgs Press(Control source) => new(source, new Pointer(1, PointerType.Mouse, true), source, new Point(5, 5), 0,
             new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None);
         button.RaiseEvent(Press(button));
-        Assert.True(tags.IsOpen);
+        Assert.Equal(folder.IsOpen, ((RefFolderRowViewModel)OriginRow().DataContext!).IsOpen);
 
         button.Command!.Execute(null);
         var request = Assert.Single(requests);
-        Assert.Equal(RepoNetworkAction.ReplaceTags, request.Action);
-        Assert.Null(request.Remote);
-        Assert.Null(request.Tag);
+        Assert.Equal(RepoNetworkAction.SyncTags, request.Action);
+        Assert.Equal("origin", request.Remote);
+        Assert.Same(host.Context, request.Repo);
 
         host.Context.State.ForgetDivergentTags("origin", ["v1"]);
         host.Settle();
-        Assert.False(Refresh().IsVisible);
-
-        header.RaiseEvent(Press(header));
-        Assert.False(tags.IsOpen);
+        Assert.False(Sync().IsVisible);
     }
 
     [AvaloniaFact]
