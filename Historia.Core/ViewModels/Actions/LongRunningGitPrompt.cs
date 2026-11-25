@@ -15,20 +15,26 @@ public static class LongRunningGitPrompt
 
     private const int MaxCommandChars = 80;
 
+    internal const string LockFilesNote =
+        "Ending it can leave lock files in the repository; if a later git action fails on one, Historia offers to remove it.";
+
     /// <summary>
-    /// Shows the chooser for <paramref name="writes"/> and returns whether the window may close.
-    /// "End git and close" ends each process and allows the close; "Close and leave it running"
-    /// allows the close and ends nothing; Cancel keeps the window open. No writes means nothing
-    /// to ask, so the window may close.
+    /// Shows the chooser for <paramref name="writes"/>, then runs <paramref name="thenAllowClose"/>
+    /// (the rest of the close, such as the unsaved-work prompt), and returns whether the window may
+    /// close. "End git and close" ends each process, but only once <paramref name="thenAllowClose"/>
+    /// has allowed the close; "Close and leave it running" ends nothing; Cancel keeps the window
+    /// open without running <paramref name="thenAllowClose"/>, so nothing is discarded or ended.
+    /// No writes means nothing to ask.
     /// </summary>
     public static async Task<bool> ResolveAsync(
-        IReadOnlyList<RunningGitWrite> writes, IRunningGitWrites running, IDialogService dialogs)
+        IReadOnlyList<RunningGitWrite> writes, IRunningGitWrites running, IDialogService dialogs,
+        Func<Task<bool>> thenAllowClose)
     {
         if (writes.Count == 0)
-            return true;
+            return await thenAllowClose().ConfigureAwait(true);
 
         var message = string.Join("\n", writes.Select(w => $"{Shorten(w.Description)}  (running for {FormatElapsed(w.Elapsed)})"))
-            + "\n\nEnding it can leave lock files in the repository. Historia offers to remove them when you next open it.";
+            + "\n\n" + LockFilesNote;
 
         // Multi-remedy chooser under the destructive-confirm contract: end (destructive), leave
         // running, "Cancel" (implicit, rightmost, the default).
@@ -40,22 +46,30 @@ public static class LongRunningGitPrompt
             destructiveIndex: 0,
             icon: DialogIcon.Warning).ConfigureAwait(true);
 
-        switch (choice)
+        if (choice is not (0 or 1))
         {
-            case 0:
-                // The chooser above is the confirmation: its destructive option is the only way here.
-                AppLog.Write(AppLogLevel.Info, "MainWindow", $"Closing: ending {writes.Count} running git write(s) at the user's request.");
-                await running.EndAsync(writes, EndWait).ConfigureAwait(true);
-                return true;
-
-            case 1:
-                AppLog.Write(AppLogLevel.Info, "MainWindow", $"Closing: leaving {writes.Count} running git write(s) running at the user's request.");
-                return true;
-
-            default:
-                AppLog.Write(AppLogLevel.Info, "MainWindow", "Closing cancelled while a git write is running.");
-                return false;
+            AppLog.Write(AppLogLevel.Info, "MainWindow", "Closing cancelled while a git write is running.");
+            return false;
         }
+
+        if (!await thenAllowClose().ConfigureAwait(true))
+        {
+            AppLog.Write(AppLogLevel.Info, "MainWindow", "Closing cancelled after the git prompt; no git write was ended.");
+            return false;
+        }
+
+        if (choice == 0)
+        {
+            // The chooser above is the confirmation: its destructive option is the only way here.
+            AppLog.Write(AppLogLevel.Info, "MainWindow", $"Closing: ending {writes.Count} running git write(s) at the user's request.");
+            await running.EndAsync(writes, EndWait).ConfigureAwait(true);
+        }
+        else
+        {
+            AppLog.Write(AppLogLevel.Info, "MainWindow", $"Closing: leaving {writes.Count} running git write(s) running at the user's request.");
+        }
+
+        return true;
     }
 
     internal static string Shorten(string command)

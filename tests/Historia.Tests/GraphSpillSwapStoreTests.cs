@@ -67,4 +67,33 @@ public sealed class GraphSpillSwapStoreTests : IAsyncDisposable
         AssertEveryRowReadable(extended);
         await svc.CancelInactiveTabCachingAsync(ctx).WaitAsync(TimeSpan.FromSeconds(10));
     }
+
+    [Fact(Timeout = 60_000)]
+    public async Task A_compute_whose_store_is_dropped_before_the_swap_still_reads_every_row()
+    {
+        var repo = TestRepositoryBuilder.FromTemplate("linear-300", b => b.LinearHistory(Commits));
+        _repos.Add(repo);
+        await _host.Settings.UpdateAsync(s => s with { GraphMetadataFromDisk = true });
+        var svc = new GraphLayoutService(
+            _host.Settings, _host.Locator, _host.Provider.GetRequiredService<IGitCliService>(), new QueuedOnlyGate());
+        await using var ctx = _host.Open(repo.Path);
+        ctx.MarkFirstGraphPaintDone();
+        ctx.MarkFirstFullLoadDone();
+
+        var first = await svc.ComputeLayoutAsync(ctx, Q, 50);
+        Assert.True(svc.GetCacheStateForTesting(ctx)!.SpilledRows > 0, "the first paint should have spilled its rows");
+
+        // Between the compute's read and its swap, another writer drops the store while a headless
+        // job for this tab keeps the spill from writing: only the rows the layout was built from
+        // can fill its store.
+        svc.EnqueueInactiveTabCaching(ctx, Q);
+        svc.BeforeComputeSpillSwapForTesting = c => svc.DropMetaStoreForTesting(c);
+
+        var layout = await svc.ComputeLayoutAsync(ctx, Q, 120);
+        svc.BeforeComputeSpillSwapForTesting = null;
+
+        Assert.True(layout.Layout.RowCount > first.Layout.RowCount);
+        AssertEveryRowReadable(layout);
+        await svc.CancelInactiveTabCachingAsync(ctx).WaitAsync(TimeSpan.FromSeconds(10));
+    }
 }

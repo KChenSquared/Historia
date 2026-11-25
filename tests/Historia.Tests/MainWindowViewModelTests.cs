@@ -210,7 +210,8 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("Git is still running", prompt.Title);
         Assert.Contains("git commit -m work", prompt.Detail);
         Assert.Contains("45 s", prompt.Detail);
-        Assert.Contains("lock files", prompt.Detail);
+        Assert.Contains(LongRunningGitPrompt.LockFilesNote, prompt.Detail);
+        Assert.DoesNotContain("next open", prompt.Detail);
     }
 
     [Fact]
@@ -267,23 +268,23 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Unsaved_work_is_resolved_before_the_long_running_write_is_asked_about()
+    public async Task The_long_running_write_is_asked_about_before_unsaved_work()
     {
         var rig = new Rig();
         rig.Registry.Register(new StubWork("a.txt"));
         rig.Writes.Writes.Add(Write(45));
-        rig.Dialogs.EnqueueChoice(Save);
         rig.Dialogs.EnqueueChoice(EndGit);
+        rig.Dialogs.EnqueueChoice(Save);
 
         Assert.Equal(CloseDecision.CancelAndPrompt, rig.Model.EvaluateClose());
         Assert.True(await rig.Model.ResolveUnsavedWorkAsync());
 
-        Assert.Equal(["Unsaved changes", "Git is still running"], rig.Dialogs.Calls.Select(c => c.Title));
+        Assert.Equal(["Git is still running", "Unsaved changes"], rig.Dialogs.Calls.Select(c => c.Title));
         Assert.Single(rig.Writes.Ended);
     }
 
     [Fact]
-    public async Task Cancelling_the_unsaved_work_prompt_does_not_ask_about_the_write()
+    public async Task Cancelling_the_git_prompt_does_not_ask_about_unsaved_work()
     {
         var rig = new Rig();
         rig.Registry.Register(new StubWork("a.txt"));
@@ -293,7 +294,23 @@ public sealed class MainWindowViewModelTests
         rig.Model.EvaluateClose();
         Assert.False(await rig.Model.ResolveUnsavedWorkAsync());
 
-        Assert.Single(rig.Dialogs.Calls);
+        Assert.Equal("Git is still running", Assert.Single(rig.Dialogs.Calls).Title);
+        Assert.Empty(rig.Writes.Ended);
+    }
+
+    [Fact]
+    public async Task Cancelling_the_unsaved_work_prompt_after_choosing_end_git_ends_nothing()
+    {
+        var rig = new Rig();
+        rig.Registry.Register(new StubWork("a.txt"));
+        rig.Writes.Writes.Add(Write(45));
+        rig.Dialogs.EnqueueChoice(EndGit);
+        rig.Dialogs.EnqueueChoice(Cancel);
+
+        rig.Model.EvaluateClose();
+        Assert.False(await rig.Model.ResolveUnsavedWorkAsync());
+
+        Assert.Equal(2, rig.Dialogs.Calls.Count);
         Assert.Empty(rig.Writes.Ended);
     }
 }

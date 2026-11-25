@@ -156,6 +156,10 @@ public sealed partial class GraphLayoutService : IGraphLayoutService
     /// without a CLI.</summary>
     internal GraphBackgroundWriter? BackgroundWriterForTesting => _backgroundWriter;
 
+    /// <summary>Runs between a compute's read of its rows and its spill-and-swap, where another
+    /// writer can drop the store; null outside tests.</summary>
+    internal Action<RepositoryContext>? BeforeComputeSpillSwapForTesting { get; set; }
+
     /// <summary>Stored (not just forwarded to <see cref="GraphBackgroundWriter"/>)
     /// so <see cref="TryHeadlessSpliceAsync"/> can run its own <c>git rev-list --stdin</c> delta
     /// query directly.</summary>
@@ -318,6 +322,7 @@ public sealed partial class GraphLayoutService : IGraphLayoutService
         }
         // The rows the layout was just built from go along, so a store lost to another writer
         // after the read above still leaves a layout whose commits can all be read.
+        BeforeComputeSpillSwapForTesting?.Invoke(context);
         var swapped = SpillAndSwap(context, cache, query.IncludeRemoteBranches, result, input);
         if (cache.Exhausted && cache.MetaComplete)
             await RetireLiveWalkAsync(cache).ConfigureAwait(false);

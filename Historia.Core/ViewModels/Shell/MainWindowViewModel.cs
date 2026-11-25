@@ -49,9 +49,9 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         => _runningWrites?.RunningLongerThan(RunningGitWrites.LongWrite) ?? [];
 
     /// <summary>
-    /// Asks the user to save or discard the unsaved work found by the last
-    /// <see cref="EvaluateClose"/>, then what to do with any git write that has run a long time,
-    /// and returns whether the window may now close. A prompt that fails counts as a refusal. The
+    /// Asks the user what to do with any git write that has run a long time, then to save or
+    /// discard the unsaved work found by the last <see cref="EvaluateClose"/>, and returns whether
+    /// the window may now close. A prompt that fails counts as a refusal. The
     /// gate is released either way, so the next close request prompts again.
     /// </summary>
     public async Task<bool> ResolveUnsavedWorkAsync()
@@ -63,11 +63,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         {
             if (_dialogs is not null)
             {
-                proceed = await UnsavedWorkPrompt.ResolveAsync(work, _dialogs);
-
-                // Read again: a write may have started or finished while the first prompt was open.
-                if (proceed && _runningWrites is not null && LongRunningWrites() is { Count: > 0 } writes)
-                    proceed = await LongRunningGitPrompt.ResolveAsync(writes, _runningWrites, _dialogs);
+                // The git choice comes first, so cancelling it leaves the unsaved work untouched;
+                // a chosen "End git" runs only after the unsaved-work prompt also allows the close.
+                var dialogs = _dialogs;
+                proceed = _runningWrites is not null && LongRunningWrites() is { Count: > 0 } writes
+                    ? await LongRunningGitPrompt.ResolveAsync(
+                        writes, _runningWrites, dialogs, () => UnsavedWorkPrompt.ResolveAsync(work, dialogs))
+                    : await UnsavedWorkPrompt.ResolveAsync(work, dialogs);
             }
         }
         catch (Exception ex)
