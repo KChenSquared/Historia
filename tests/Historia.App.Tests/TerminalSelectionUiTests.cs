@@ -305,6 +305,21 @@ public class TerminalSelectionUiTests
     }
 
     [AvaloniaFact]
+    public void CtrlC_AfterDoubleClickOnBlank_Sends0x03()
+    {
+        using var rig = NewRig();
+        rig.Pty.Emit("hello world");
+        rig.Click(40, 0);
+        rig.Press(rig.At(40, 0));
+        rig.Release(rig.At(40, 0));
+
+        rig.Window.KeyPress(Key.C, RawInputModifiers.Control, PhysicalKey.C, "\u0003");
+
+        Assert.Equal([(byte)3], rig.Pty.AllWritten());
+        Assert.False(rig.Control.HasSelectionForTesting);
+    }
+
+    [AvaloniaFact]
     public void CtrlC_AfterAClickThatSelectedNothing_Sends0x03()
     {
         using var rig = NewRig();
@@ -456,6 +471,26 @@ public class TerminalSelectionUiTests
         Assert.Equal(0, rig.Control.PenMissesForTesting);
         Assert.Equal(0, rig.Control.SelectedForegroundMissesForTesting);
         Assert.Equal(0, rig.Control.RunMissesForTesting);
+    }
+
+    [AvaloniaFact]
+    public void InverseCell_SelectedTextReadsOnItsOwnBackground()
+    {
+        using var rig = NewRig();
+        rig.Pty.Emit("\x1b[7minverse\x1b[0m plain");
+        rig.Drag((0, 0), (12, 0));
+        rig.Render();
+
+        var palette = HistoriaPalette.For(EffectiveTheme.Dark);
+        var cell = rig.Session.ReadBuffer(v => v.GetCell(0, 0));
+        Assert.True(cell.Flags.HasFlag(TerminalCellFlags.Inverse));
+
+        // An inverse cell's background is the terminal foreground; the translucent highlight is
+        // drawn over that, not over the terminal background.
+        var surface = TerminalSelection.Composite(palette["term-selection"], palette["term-fg"]);
+        var fg = rig.Control.SelectedForegroundForTesting(cell);
+        Assert.True(Rgb.ContrastRatio(
+            Rgb.FromRgb((byte)(fg >> 16), (byte)(fg >> 8), (byte)fg), surface) >= 4.5);
     }
 
     [AvaloniaFact]

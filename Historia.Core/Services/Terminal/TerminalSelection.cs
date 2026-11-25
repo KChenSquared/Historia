@@ -23,6 +23,8 @@ public sealed class TerminalSelection
 
     private bool _active;
     private TerminalSelectionUnit _unit;
+    // The buffer the selection was made in; its stable lines mean nothing in the other one.
+    private bool _alternate;
     private (long Line, int Col) _anchor;
     private (long Line, int Col) _head;
     private (long Line, int Col) _anchorStart;
@@ -33,9 +35,6 @@ public sealed class TerminalSelection
     /// <summary>True when nothing is selected: cleared, or a cell selection whose anchor and
     /// head are the same cell (a click that never moved).</summary>
     public bool IsEmpty => !_active || (_unit == TerminalSelectionUnit.Cell && _anchor == _head);
-
-    /// <summary>The expansion unit of the current selection.</summary>
-    public TerminalSelectionUnit Unit => _unit;
 
     /// <summary>First selected cell in stable line numbers (inclusive). Meaningful when
     /// <see cref="IsEmpty"/> is false.</summary>
@@ -52,6 +51,7 @@ public sealed class TerminalSelection
     {
         ArgumentNullException.ThrowIfNull(view);
         _unit = unit;
+        _alternate = view.IsAlternateBuffer;
         _anchor = pos;
         _head = pos;
         (_anchorStart, _anchorEnd) = Expand(pos, unit, view);
@@ -144,7 +144,8 @@ public sealed class TerminalSelection
     public string GetText(ITerminalBufferView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        if (!TryGetAbsoluteRange(view.TrimmedLines, view.TotalLines, out var start, out var end))
+        if (view.IsAlternateBuffer != _alternate
+            || !TryGetAbsoluteRange(view.TrimmedLines, view.TotalLines, out var start, out var end))
             return string.Empty;
 
         var sb = new StringBuilder();
@@ -181,13 +182,14 @@ public sealed class TerminalSelection
 
     /// <summary>
     /// The foreground for a selected cell. The translucent selection colour is first composited
-    /// over the terminal background; the cell's own foreground is kept when it still contrasts
-    /// with that result by at least 4.5:1, otherwise the terminal foreground or background,
-    /// whichever contrasts more.
+    /// over the cell's own background (the surface the highlight is actually drawn on, which for
+    /// inverse video or an SGR background is not the terminal background); the cell's own
+    /// foreground is kept when it still contrasts with that result by at least 4.5:1, otherwise
+    /// the terminal foreground or background, whichever contrasts more.
     /// </summary>
-    public static Rgb SelectedForeground(Rgb cellFg, Rgb selectionBg, Rgb termBg, Rgb termFg)
+    public static Rgb SelectedForeground(Rgb cellFg, Rgb selectionBg, Rgb cellBg, Rgb termBg, Rgb termFg)
     {
-        var surface = Composite(selectionBg, termBg);
+        var surface = Composite(selectionBg, cellBg);
         if (Rgb.ContrastRatio(cellFg, surface) >= 4.5)
             return cellFg;
 

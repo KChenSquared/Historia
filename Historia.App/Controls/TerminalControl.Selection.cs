@@ -26,7 +26,9 @@ public sealed partial class TerminalControl
 
     // Selected-text foreground by the cell's own foreground, so a frame computes each contrast
     // decision once.
-    private readonly RenderResourceCache<uint, uint> _selectedForegrounds;
+    // Keyed by the cell's foreground and background together (SelectedKey): the highlight is
+    // translucent, so the readable text colour depends on the surface under it.
+    private readonly RenderResourceCache<ulong, uint> _selectedForegrounds;
 
     internal bool HasSelectionForTesting => !_selection.IsEmpty;
     internal long BrushMissesForTesting => _brushes.Misses;
@@ -333,7 +335,8 @@ public sealed partial class TerminalControl
 
     private async Task PasteAsync()
     {
-        if (_session is null)
+        var session = _session;
+        if (session is null)
             return;
         var clip = TopLevel.GetTopLevel(this)?.Clipboard;
         if (clip is null)
@@ -352,29 +355,33 @@ public sealed partial class TerminalControl
             return;
         }
 
-        if (string.IsNullOrEmpty(text))
+        // The clipboard read can outlast the session it was asked for: a tab swap or a shell exit
+        // during the await must not send the text elsewhere or to an exited pty.
+        if (string.IsNullOrEmpty(text) || !ReferenceEquals(session, _session)
+            || session.State is TerminalSessionState.Exited)
             return;
 
-        var bracketed = _session.ReadBuffer(v => v.IsAlternateBuffer) || BracketedPasteEnabled();
+        var bracketed = session.ReadBuffer(v => v.IsAlternateBuffer) || session.BracketedPasteMode;
         if (bracketed)
         {
-            _session.Write("\x1b[200~"u8);
-            _session.Write(System.Text.Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\r")));
-            _session.Write("\x1b[201~"u8);
+            session.Write("\x1b[200~"u8);
+            session.Write(System.Text.Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\r")));
+            session.Write("\x1b[201~"u8);
         }
         else
         {
-            _session.Write(System.Text.Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\r")));
+            session.Write(System.Text.Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\r")));
         }
         FollowOutputAfterInput();
     }
 
-    private bool BracketedPasteEnabled() => _session?.BracketedPasteMode ?? false;
-
     // ── highlight colours ───────────────────────────────────────────────────────────────────
 
-    private uint SelectedForegroundFor(uint fgArgb)
-        => ArgbOf(TerminalSelection.SelectedForeground(RgbOf(fgArgb), _frameSelRgb, _frameTermBgRgb, _frameTermFgRgb));
+    private static ulong SelectedKey(uint fgArgb, uint bgArgb) => ((ulong)fgArgb << 32) | bgArgb;
+
+    private uint SelectedForegroundFor(ulong key)
+        => ArgbOf(TerminalSelection.SelectedForeground(
+            RgbOf((uint)(key >> 32)), _frameSelRgb, RgbOf((uint)key), _frameTermBgRgb, _frameTermFgRgb));
 
     // A hidden cell stays invisible under the highlight: its text takes the colour the highlight
     // leaves on the cell's own background.

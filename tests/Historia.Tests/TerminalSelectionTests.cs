@@ -46,7 +46,7 @@ public class TerminalSelectionTests
         public int CursorColumn => 0;
         public int CursorRow => 0;
         public bool CursorVisible => false;
-        public bool IsAlternateBuffer => false;
+        public bool IsAlternateBuffer { get; set; }
         public int TotalLines => _rows.Count;
         public int ViewportTop => 0;
         public long TrimmedLines { get; set; }
@@ -129,6 +129,17 @@ public class TerminalSelectionTests
         var v = new FakeView(20, "hello world");
         Assert.Equal("hello", Drag(v, (0, 0), (0, 4)).GetText(v));
         Assert.Equal("world", Drag(v, (0, 10), (0, 6)).GetText(v));
+    }
+
+    [Fact]
+    public void GetText_IsEmpty_AfterTheBufferSwitches()
+    {
+        var v = new FakeView(20, "hello world");
+        var sel = Drag(v, (0, 0), (0, 4));
+
+        v.IsAlternateBuffer = true;
+
+        Assert.Equal("", sel.GetText(v));
     }
 
     [Fact]
@@ -274,7 +285,7 @@ public class TerminalSelectionTests
     {
         var p = HistoriaPalette.For(theme);
         var surface = TerminalSelection.Composite(p["term-selection"], p["term-bg"]);
-        var fg = TerminalSelection.SelectedForeground(p["term-fg"], p["term-selection"], p["term-bg"], p["term-fg"]);
+        var fg = TerminalSelection.SelectedForeground(p["term-fg"], p["term-selection"], p["term-bg"], p["term-bg"], p["term-fg"]);
 
         Assert.True(Rgb.ContrastRatio(fg, surface) >= 4.5, $"{theme}: {fg.ToHex()} on {surface.ToHex()}");
         if (Rgb.ContrastRatio(p["term-fg"], surface) >= 4.5)
@@ -286,7 +297,7 @@ public class TerminalSelectionTests
     {
         var p = HistoriaPalette.For(EffectiveTheme.Dark);
         var cellFg = Rgb.FromRgb(0xFF, 0xFF, 0xFF);
-        Assert.Equal(cellFg, TerminalSelection.SelectedForeground(cellFg, p["term-selection"], p["term-bg"], p["term-fg"]));
+        Assert.Equal(cellFg, TerminalSelection.SelectedForeground(cellFg, p["term-selection"], p["term-bg"], p["term-bg"], p["term-fg"]));
     }
 
     [Theory]
@@ -298,7 +309,23 @@ public class TerminalSelectionTests
         var p = HistoriaPalette.For(theme);
         var surface = TerminalSelection.Composite(p["term-selection"], p["term-bg"]);
         // A foreground that matches the selected surface cannot be kept.
-        var fg = TerminalSelection.SelectedForeground(surface, p["term-selection"], p["term-bg"], p["term-fg"]);
+        var fg = TerminalSelection.SelectedForeground(surface, p["term-selection"], p["term-bg"], p["term-bg"], p["term-fg"]);
+
+        Assert.True(Rgb.ContrastRatio(fg, surface) >= 4.5, $"{theme}: {fg.ToHex()} on {surface.ToHex()}");
+    }
+
+    [Theory]
+    [InlineData(EffectiveTheme.Light)]
+    [InlineData(EffectiveTheme.Dark)]
+    [InlineData(EffectiveTheme.HighContrast)]
+    public void SelectedForeground_InverseCell_PicksReadableFgOnItsOwnBackground(EffectiveTheme theme)
+    {
+        var p = HistoriaPalette.For(theme);
+        // Inverse video: the cell draws term-bg text on a term-fg background.
+        var cellFg = p["term-bg"];
+        var cellBg = p["term-fg"];
+        var surface = TerminalSelection.Composite(p["term-selection"], cellBg);
+        var fg = TerminalSelection.SelectedForeground(cellFg, p["term-selection"], cellBg, p["term-bg"], p["term-fg"]);
 
         Assert.True(Rgb.ContrastRatio(fg, surface) >= 4.5, $"{theme}: {fg.ToHex()} on {surface.ToHex()}");
     }
@@ -307,7 +334,7 @@ public class TerminalSelectionTests
     public void SelectedForeground_HighContrast_YellowSelectionGetsDarkText()
     {
         var p = HistoriaPalette.For(EffectiveTheme.HighContrast);
-        var fg = TerminalSelection.SelectedForeground(p["term-fg"], p["term-selection"], p["term-bg"], p["term-fg"]);
+        var fg = TerminalSelection.SelectedForeground(p["term-fg"], p["term-selection"], p["term-bg"], p["term-bg"], p["term-fg"]);
         Assert.Equal(p["term-bg"], fg);
     }
 }

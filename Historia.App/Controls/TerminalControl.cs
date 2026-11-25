@@ -123,7 +123,7 @@ public sealed partial class TerminalControl : Control
         _pens = new RenderResourceCache<PenKey, IPen>(
             256, k => new ImmutablePen(new ImmutableSolidColorBrush(AvColor.FromUInt32(k.Argb)), k.Thickness));
         _glyphs = new RenderResourceCache<int, GlyphMetric>(4096, ResolveGlyph);
-        _selectedForegrounds = new RenderResourceCache<uint, uint>(1024, SelectedForegroundFor);
+        _selectedForegrounds = new RenderResourceCache<ulong, uint>(1024, SelectedForegroundFor);
 
         _renderBuffer = RenderBuffer;
         _invalidate = InvalidateVisual;
@@ -853,7 +853,7 @@ public sealed partial class TerminalControl : Control
         {
             fg = flags.HasFlag(TerminalCellFlags.Hidden)
                 ? HiddenSelectedForeground(ResolveBg(cell))
-                : _selectedForegrounds.Get(fg);
+                : _selectedForegrounds.Get(SelectedKey(fg, ResolveBg(cell)));
         }
         return (fg, flags);
     }
@@ -948,10 +948,12 @@ public sealed partial class TerminalControl : Control
             return;
         }
 
-        // Plain Ctrl+C copies while text is selected; with no selection it is the interrupt.
-        if (mods == TerminalModifiers.Control && e.Key == Key.C && !_selection.IsEmpty)
+        // Plain Ctrl+C copies while text is selected; with no selection it is the interrupt. A
+        // selection that holds no text (a double-click on blank space) copies nothing and is
+        // cleared, so the key falls through and still interrupts.
+        if (mods == TerminalModifiers.Control && e.Key == Key.C && !_selection.IsEmpty
+            && !string.IsNullOrEmpty(CopySelection()))
         {
-            CopySelection();
             e.Handled = true;
             return;
         }

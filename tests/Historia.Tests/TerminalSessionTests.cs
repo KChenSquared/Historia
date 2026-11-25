@@ -244,6 +244,23 @@ public class TerminalSessionTests
         Assert.Equal(before + 1, session.ReadBuffer(v => v.TrimmedLines));
     }
 
+    [Theory]
+    [InlineData(19)]
+    [InlineData(30)]
+    public void BufferView_TrimmedLines_StaysExact_WhenAFullBufferChangesHeight(int rows)
+    {
+        using var session = NewSession(out var pty, scrollback: 10);
+        for (var i = 0; i < 100; i++)
+            pty.EmitOutput($"line {i}\r\n");
+
+        session.Resize(80, rows);
+
+        // Absolute line 0 is still the stable line TrimmedLines: a height change that drops lines
+        // from a full ring counts them, so stable positions keep naming the same text.
+        var (trimmed, first) = session.ReadBuffer(v => (v.TrimmedLines, v.GetLineText(0)));
+        Assert.Equal($"line {trimmed}", first);
+    }
+
     [Fact]
     public void BufferView_TrimmedLines_IsZeroInAlternateBuffer()
     {
