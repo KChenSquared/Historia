@@ -3,8 +3,8 @@ namespace HistoriaApp.Tests;
 /// <summary>
 /// The graph opens one context menu per commit on a real repository: right-clicking a label and
 /// right-clicking its row give the same items plus a direct Copy branch name for the label, every
-/// ref folded into the row's badge gets a submenu, an unlabelled commit gets the commit items only, and deleting a tag from the menu
-/// goes through the destructive confirmation.
+/// ref folded into the row's badge gets a submenu, an unlabelled commit gets the commit items
+/// only, and deleting a tag from the menu goes through the destructive confirmation.
 /// </summary>
 [Trait("tier", "ui")]
 public sealed class GraphUnifiedMenuTests

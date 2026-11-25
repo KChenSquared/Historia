@@ -13,8 +13,8 @@ internal readonly record struct GraphMenuRef(DecorationType Type, string Name, s
 
 /// <summary>Everything the graph context menu needs about the right-clicked commit.
 /// <see cref="Clicked"/> holds the refs of the right-clicked label itself (see
-/// <see cref="GraphContextMenu.ClickedRefs"/>); it is null or empty when the row or the
-/// <c>+N</c> overflow chip was clicked. <see cref="DivergentTags"/> maps each local tag that a
+/// <see cref="GraphContextMenu.ClickedRefs"/>); it is null or empty when the row, the
+/// <c>+N</c> overflow chip or the detached-HEAD label was clicked. <see cref="DivergentTags"/> maps each local tag that a
 /// remote holds at a different commit to those remotes; null means none do.</summary>
 internal sealed record GraphMenuTarget(
     GitObjectId Commit,
@@ -221,10 +221,9 @@ internal static class GraphContextMenu
     private static List<Control> DirectCopyItems(IReadOnlyList<GraphMenuRef> clicked, IGraphMenuActions a)
     {
         var items = new List<Control>();
-        if (clicked.Any(r => r.Type == DecorationType.LocalBranch))
+        if (FirstName(clicked, DecorationType.LocalBranch) is { } local)
         {
-            var name = clicked.First(r => r.Type == DecorationType.LocalBranch).Name;
-            items.Add(MenuLeaf("Copy branch name", () => a.Copy(name)));
+            items.Add(MenuLeaf("Copy branch name", () => a.Copy(local)));
             return items;
         }
 
@@ -245,12 +244,21 @@ internal static class GraphContextMenu
                 items.Add(leaf);
             }
         }
-        else if (clicked.Any(r => r.Type == DecorationType.Tag))
+        else if (FirstName(clicked, DecorationType.Tag) is { } tag)
         {
-            var name = clicked.First(r => r.Type == DecorationType.Tag).Name;
-            items.Add(MenuLeaf("Copy tag name", () => a.Copy(name)));
+            items.Add(MenuLeaf("Copy tag name", () => a.Copy(tag)));
         }
         return items;
+    }
+
+    // Trap: FirstOrDefault on GraphMenuRef (a struct) returns a default whose Type is LocalBranch,
+    // so a missing ref looked like a local branch. A plain loop has no such default.
+    private static string? FirstName(IReadOnlyList<GraphMenuRef> refs, DecorationType type)
+    {
+        foreach (var r in refs)
+            if (r.Type == type)
+                return r.Name;
+        return null;
     }
 
     /// <summary>The submenu for one ref. <paramref name="nested"/> holds the remote branches of

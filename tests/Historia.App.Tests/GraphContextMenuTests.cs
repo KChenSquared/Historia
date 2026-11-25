@@ -510,6 +510,17 @@ public sealed class GraphContextMenuTests
     }
 
     [AvaloniaFact]
+    public void Clicked_remote_label_without_known_remote_copies_bare_name()
+    {
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(Deco(DecorationType.RemoteBranch, "feat", false)), a);
+
+        Assert.Single(Headers(items), "Copy branch name");
+        Click(Item(items, "Copy branch name"));
+        Assert.Equal(["copy feat"], a.Calls);
+    }
+
+    [AvaloniaFact]
     public void Clicked_multi_remote_label_gets_one_item_per_remote()
     {
         var a = new RecordingActions();
