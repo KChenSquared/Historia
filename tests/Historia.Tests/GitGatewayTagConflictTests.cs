@@ -155,6 +155,40 @@ public sealed class GitGatewayTagConflictTests : IAsyncDisposable
         Assert.Empty(ctx.State.DivergentTags);
     }
 
+    [Fact]
+    public async Task Replacing_all_tags_keeps_local_tags_even_when_git_config_prunes()
+    {
+        _upstream.WriteFile("f.txt", "1").Stage().Commit("one");
+        _upstream.Git("tag", "v1");
+        _local.Git("remote", "add", "origin", _upstream.Path);
+        _local.Git("fetch", "origin", "--tags");
+        _local.Git("tag", "mine", "origin/main");
+        _local.Git("config", "fetch.prune", "true");
+        _local.Git("config", "remote.origin.prune", "true");
+        _upstream.WriteFile("f.txt", "2").Stage().Commit("two");
+        _upstream.Git("tag", "-f", "v1");
+
+        await using var ctx = _host.Open(_local.Path);
+        var gw = MakeGateway(ctx, _host.Provider.GetRequiredService<IGitCliService>());
+
+        await gw.FetchAsync("origin", new GitFetchOptions { ReplaceAllTags = true }, progress: null);
+
+        Assert.Equal(_upstream.Git("rev-parse", "v1").Trim(), _local.Git("rev-parse", "v1").Trim());
+        Assert.Contains("mine", _local.Git("tag", "--list").Split('\n', StringSplitOptions.TrimEntries));
+    }
+
+    [Fact]
+    public async Task Replacing_one_tag_passes_no_prune()
+    {
+        _local.Git("remote", "add", "origin", "https://example.invalid/origin.git");
+        await using var ctx = _host.Open(_local.Path);
+        var cli = new RecordingGitCliService();
+
+        await MakeGateway(ctx, cli).FetchAsync("origin", new GitFetchOptions { ReplaceTags = ["v1"] }, progress: null);
+
+        Assert.Contains("--no-prune", Assert.Single(cli.Requests, r => r.Arguments.Contains("fetch")).Arguments);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("-v1")]
