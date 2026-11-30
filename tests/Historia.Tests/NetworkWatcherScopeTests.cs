@@ -41,13 +41,14 @@ public sealed class NetworkWatcherScopeTests : IAsyncDisposable
     }
 
     /// <summary>Runs the first refresh, which loads the refs and may follow itself with a second
-    /// status, so a test measures a steady-state refresh. Returns the status runs so far, once no
-    /// new one has started for a whole quiet window: on a loaded machine the follow-up status can
-    /// start later than one window after the first.</summary>
+    /// status, so a test measures a steady-state refresh. Returns the status runs so far, once a
+    /// full refresh has completed and no new status has started for a whole quiet window: on a
+    /// loaded machine the ref load, and the status that follows it, end long after one window.</summary>
     private static async Task<int> SettleAsync(RepositoryContext ctx, InterceptingGitCliService cli)
     {
         ctx.BeginSelfOperation().Dispose();
         await WaitUntilAsync(() => StatusRuns(cli) > 0, "the priming refresh did not run");
+        await ctx.State.RefreshAllAsync(ctx.Lifetime);
         var runs = StatusRuns(cli);
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (DateTime.UtcNow < deadline)
