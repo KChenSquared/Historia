@@ -61,19 +61,27 @@ public sealed class QueuedLineWriterTests : IDisposable
         return lowest;
     }
 
+    /// <summary>Holds the writer of a memory test, so the test method keeps no local that would
+    /// keep it alive after <see cref="QueueRetained"/> has let it go.</summary>
+    private sealed class WriterBox(QueuedLineWriter writer)
+    {
+        public QueuedLineWriter? Writer { get; set; } = writer;
+    }
+
     /// <summary>What the stalled queue itself retains. The heap reading is process-wide, so work
     /// left running by earlier tests can hold memory too; when the reading is over the limit, what
-    /// is still held once the queue has been released and disposed is not the queue's, and is
-    /// subtracted. A queue that keeps a hidden copy of its backlog frees it on dispose, so it still
-    /// fails.</summary>
-    private static long QueueRetained(long before, long limit, ManualResetEventSlim release, QueuedLineWriter writer)
+    /// is still held once the writer has been released, disposed and dropped is not the queue's,
+    /// and is subtracted. A hidden copy of the backlog inside the writer is freed with it, so it
+    /// still fails; a copy held from a static field would be subtracted and is not caught.</summary>
+    private static long QueueRetained(long before, long limit, ManualResetEventSlim release, WriterBox box)
     {
         var retained = LowestRetained(before, limit);
         if (retained < limit)
             return retained;
 
         release.Set();
-        writer.Dispose();
+        box.Writer?.Dispose();
+        box.Writer = null;
         var heldWithoutTheQueue = GC.GetTotalMemory(forceFullCollection: true) - before;
         return retained - Math.Max(0, heldWithoutTheQueue);
     }
@@ -215,32 +223,32 @@ public sealed class QueuedLineWriterTests : IDisposable
         var path = Path.Combine(_dir, "memory.log");
         using var release = new ManualResetEventSlim();
         using var entered = new ManualResetEventSlim();
-        var writer = QueuedLineWriter.OpenPerBatch("test-writer",
-            p => new StallingStream(Append(p), release, entered));
+        var box = new WriterBox(QueuedLineWriter.OpenPerBatch("test-writer",
+            p => new StallingStream(Append(p), release, entered)));
         try
         {
-            writer.Enqueue(path, "first");
+            box.Writer!.Enqueue(path, "first");
             Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the writer thread never reached the sink");
 
             var before = GC.GetTotalMemory(forceFullCollection: true);
             // Each line is a fresh megacharacter string: kept whole, 100 of them would hold 200 MB.
             for (var i = 0; i < 100; i++)
-                writer.Enqueue(path, new string('x', 1_000_000));
+                box.Writer!.Enqueue(path, new string('x', 1_000_000));
 
             // Every line is counted at its cut length, and a hundred of them fit under the cap.
             var cutLength = QueuedLineWriter.MaxLineChars + "… [984000 more characters not logged]".Length;
-            Assert.Equal(100L * cutLength, writer.BacklogCharsForTesting);
-            Assert.True(writer.BacklogCharsForTesting <= QueuedLineWriter.MaxBacklogChars);
-            Assert.Equal(0, writer.DroppedForTesting);
+            Assert.Equal(100L * cutLength, box.Writer!.BacklogCharsForTesting);
+            Assert.True(box.Writer!.BacklogCharsForTesting <= QueuedLineWriter.MaxBacklogChars);
+            Assert.Equal(0, box.Writer!.DroppedForTesting);
 
-            var retained = QueueRetained(before, 40L * 1024 * 1024, release, writer);
+            var retained = QueueRetained(before, 40L * 1024 * 1024, release, box);
 
             Assert.True(retained < 40L * 1024 * 1024, $"the queue retained {retained / (1024 * 1024)} MB behind a stalled write");
         }
         finally
         {
             release.Set();
-            writer.Dispose();
+            box.Writer?.Dispose();
         }
 
         var lines = ReadShared(path);
@@ -254,11 +262,11 @@ public sealed class QueuedLineWriterTests : IDisposable
         var path = Path.Combine(_dir, "memory-chars.log");
         using var release = new ManualResetEventSlim();
         using var entered = new ManualResetEventSlim();
-        var writer = QueuedLineWriter.OpenPerBatch("test-writer",
-            p => new StallingStream(Append(p), release, entered));
+        var box = new WriterBox(QueuedLineWriter.OpenPerBatch("test-writer",
+            p => new StallingStream(Append(p), release, entered)));
         try
         {
-            writer.Enqueue(path, "first");
+            box.Writer!.Enqueue(path, "first");
             Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the writer thread never reached the sink");
 
             var before = GC.GetTotalMemory(forceFullCollection: true);
@@ -267,28 +275,28 @@ public sealed class QueuedLineWriterTests : IDisposable
             const int lineChars = 15_000;
             const int lines = 1_000;
             for (var i = 0; i < lines; i++)
-                writer.Enqueue(path, new string('z', lineChars));
+                box.Writer!.Enqueue(path, new string('z', lineChars));
 
             // The writer's own accounting is the exact guarantee: it holds no more than the cap and
             // refuses every line beyond it.
             var mostAccepted = (QueuedLineWriter.MaxBacklogChars + lineChars - 1) / lineChars;
-            Assert.True(writer.BacklogCharsForTesting <= QueuedLineWriter.MaxBacklogChars);
-            Assert.True(writer.DroppedForTesting >= lines - mostAccepted,
-                $"only {writer.DroppedForTesting} of {lines} lines were refused");
+            Assert.True(box.Writer!.BacklogCharsForTesting <= QueuedLineWriter.MaxBacklogChars);
+            Assert.True(box.Writer!.DroppedForTesting >= lines - mostAccepted,
+                $"only {box.Writer!.DroppedForTesting} of {lines} lines were refused");
 
             // The heap reading is a coarse guard against a second copy of the backlog that the
             // accounting would not see. The capped backlog is about 8 MB (4 M chars at 2 bytes) and
             // the whole input about 30 MB; 19 MB sits halfway between, so the process-wide heap
             // moving by a few megabytes cannot fail it while a queue that kept every line would.
             const long limit = 19L * 1024 * 1024;
-            var retained = QueueRetained(before, limit, release, writer);
+            var retained = QueueRetained(before, limit, release, box);
 
             Assert.True(retained < limit, $"the queue retained {retained / (1024 * 1024)} MB behind a stalled write");
         }
         finally
         {
             release.Set();
-            writer.Dispose();
+            box.Writer?.Dispose();
         }
     }
 
