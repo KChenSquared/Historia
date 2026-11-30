@@ -123,6 +123,8 @@ public static class TagConflictPrompt
             {
                 await repo.Gateway.FetchAsync(remote, new GitFetchOptions { ReplaceAllTags = true }, progress, ct);
                 await layout.UpdateAsync(repo.RepositoryPath, l => l with { TagRemote = remote });
+                // The fetch already cleared divergence; clear again after the switch, since a fetch of
+                // the old tag remote can have recorded in between.
                 repo.State.ClearDivergentTags();
                 notifications.Publish(NotificationSeverity.Success, $"Synced tags from {remote}; it is now the tag remote.");
             });

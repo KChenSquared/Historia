@@ -178,6 +178,52 @@ public sealed class GitGatewayTagConflictTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_conflict_from_a_remote_that_stopped_being_the_tag_remote_mid_fetch_is_not_recorded()
+    {
+        _local.Git("remote", "add", "origin", "https://example.invalid/origin.git");
+        _local.Git("remote", "add", "upstream", "https://example.invalid/upstream.git");
+        await using var ctx = _host.Open(_local.Path);
+        var layout = _host.Provider.GetRequiredService<IRepoLayoutService>();
+        var cli = new InterceptingGitCliService(_host.Provider.GetRequiredService<IGitCliService>())
+        {
+            Intercept = r =>
+            {
+                if (!r.Arguments.Contains("fetch"))
+                    return null;
+                if (!r.Arguments.Contains("--tags"))
+                    return new GitCliResult(0, "", "", GitErrorKind.None, TimeSpan.Zero);
+                // "Use for tags" switches to upstream while origin's tag fetch is still running.
+                layout.UpdateAsync(ctx.RepositoryPath, l => l with { TagRemote = "upstream" }).GetAwaiter().GetResult();
+                return new GitCliResult(1, "", " ! [rejected]        v1         -> v1  (would clobber existing tag)",
+                    GitErrorKind.TagConflict, TimeSpan.Zero);
+            },
+        };
+
+        await Assert.ThrowsAsync<HistoriaGitException>(
+            () => MakeGateway(ctx, cli).FetchAsync("origin", new GitFetchOptions { Tags = true }, progress: null));
+
+        Assert.Empty(ctx.State.DivergentTags);
+    }
+
+    [Fact]
+    public async Task The_tag_remote_comes_from_git_config_not_the_state_s_remote_list()
+    {
+        // The state's remote list is read at open, before these remotes exist, as it can still be
+        // the cache seed on the first auto-fetch. The fetch must still see origin as the tag remote.
+        await using var ctx = _host.Open(_local.Path);
+        Assert.Empty(ctx.State.Remotes);
+        _local.Git("remote", "add", "origin", "https://example.invalid/origin.git");
+        _local.Git("remote", "add", "upstream", "https://example.invalid/upstream.git");
+        var cli = new RecordingGitCliService();
+
+        await MakeGateway(ctx, cli).FetchAsync("origin", new GitFetchOptions { Tags = true }, progress: null);
+
+        var fetch = Assert.Single(cli.Requests, r => r.Arguments.Contains("fetch"));
+        Assert.Contains("--tags", fetch.Arguments);
+        Assert.DoesNotContain("--no-tags", fetch.Arguments);
+    }
+
+    [Fact]
     public async Task Replacing_one_tag_passes_no_prune()
     {
         _local.Git("remote", "add", "origin", "https://example.invalid/origin.git");

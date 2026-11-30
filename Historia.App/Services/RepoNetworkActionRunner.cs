@@ -583,10 +583,16 @@ public sealed class RepoNetworkActionRunner : IRepoNetworkActionRunner
 
         if (op is RepoNetworkAction.SyncTags or RepoNetworkAction.UseForTags)
         {
-            if (string.IsNullOrEmpty(request.Remote) || _repoLayout is null)
+            if (string.IsNullOrEmpty(request.Remote))
             {
                 _notifications.Publish(NotificationSeverity.Warning, "No remote to sync tags with.");
                 AppLog.Write(AppLogLevel.Warn, "invalid_request", $"{op} requested without Remote specified.");
+                return;
+            }
+            if (_repoLayout is null)
+            {
+                _notifications.Publish(NotificationSeverity.Warning, "Tag remotes are not available here.");
+                AppLog.Write(AppLogLevel.Warn, "invalid_request", $"{op} requested but no layout service is registered to hold the tag remote.");
                 return;
             }
 

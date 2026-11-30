@@ -356,8 +356,7 @@ public sealed partial class GitGateway(
 
         // Tags come from one remote per repository. Every other remote is fetched with --no-tags,
         // so it neither brings tags nor, by git's tag following, adds the ones its commits carry.
-        var isTagRemote = string.Equals(
-            await TagRemote.ForAsync(context, repoLayout, ct).ConfigureAwait(false), remote, StringComparison.Ordinal);
+        var isTagRemote = await IsTagRemoteAsync(remote, ct).ConfigureAwait(false);
 
         var args = new List<string> { "fetch", "--progress", remote };
         if (options.Prune) args.Add("--prune");
@@ -385,7 +384,8 @@ public sealed partial class GitGateway(
         try
         {
             await RunNetworkAsync([.. args, "--tags"], "Fetch", SelfOperationKind.GitDirectoryOnly, remote, progress, ct, options.Background).ConfigureAwait(false);
-            context.State.RecordTagFetch(remote, []);
+            if (await IsTagRemoteAsync(remote, ct).ConfigureAwait(false))
+                context.State.RecordTagFetch(remote, []);
             ForgetReplacedTags(remote, options);
         }
         catch (HistoriaGitException ex) when (ex.Kind == GitErrorKind.TagConflict)
@@ -393,7 +393,7 @@ public sealed partial class GitGateway(
             // An empty list would read as "every tag matched", so a conflict whose tags could not
             // be named records nothing.
             var refused = GitErrorClassifier.ClobberedTags(ex.Details);
-            if (refused.Count > 0)
+            if (refused.Count > 0 && await IsTagRemoteAsync(remote, ct).ConfigureAwait(false))
                 context.State.RecordTagFetch(remote, refused);
 
             // Git applies a fetch's ref updates together, so one refused tag also holds back every
@@ -402,6 +402,12 @@ public sealed partial class GitGateway(
             throw;
         }
     }
+
+    // Read again once the fetch has finished: the tag remote can change while a fetch of the old one
+    // is in flight ("Use for tags" does not wait for auto-fetch), and its result must not be
+    // recorded against a remote that no longer brings tags.
+    private async Task<bool> IsTagRemoteAsync(string remote, CancellationToken ct)
+        => string.Equals(await TagRemote.ForAsync(context, repoLayout, ct).ConfigureAwait(false), remote, StringComparison.Ordinal);
 
     private void ForgetReplacedTags(string remote, GitFetchOptions options)
     {
