@@ -21,6 +21,19 @@ public enum RepoNetworkAction
     /// <summary>Merges a remote-tracking branch into a local branch that has diverged from it,
     /// then pushes the local branch, checking it out first when it is not current.</summary>
     MergeAndPush,
+
+    /// <summary>Replaces local tags with a remote's after a destructive confirmation. Remote and
+    /// Tag pick one tag on one remote; Remote alone picks every tag recorded for that remote in
+    /// <see cref="IRepositoryStateService.DivergentTags"/>; both null pick every recorded tag.</summary>
+    ReplaceTags,
+
+    /// <summary>Syncs local tags with <c>Remote</c>: on the tag remote, replaces the tags recorded
+    /// as differing; on any other remote, warns separately, refreshes every tag from it and makes
+    /// it the tag remote. Both confirm as destructive.</summary>
+    SyncTags,
+
+    /// <summary>Makes <c>Remote</c> the repository's tag remote without fetching.</summary>
+    UseForTags,
 }
 
 /// <summary>A network action request, optionally targeted at a specific remote/branch pair
@@ -38,6 +51,12 @@ public enum RepoNetworkAction
 /// For <see cref="RepoNetworkAction.MergeAndPush"/>, <paramref name="Branch"/> is the local branch
 /// to merge into and push, <paramref name="Remote"/> + <paramref name="RemoteBranch"/> the branch
 /// merged into it and pushed to; all three are required and never fall back.
+/// For <see cref="RepoNetworkAction.ReplaceTags"/>, <paramref name="Remote"/> and <paramref name="Tag"/>
+/// are given together to replace one tag, <paramref name="Remote"/> alone to replace that remote's
+/// recorded tags, or both null to replace every recorded tag; <paramref name="Tag"/> alone is
+/// refused. The request confirms once before fetching.
+/// For <see cref="RepoNetworkAction.SyncTags"/> and <see cref="RepoNetworkAction.UseForTags"/>,
+/// <paramref name="Remote"/> is required and never falls back.
 /// <paramref name="Repo"/> pins the request to one repository (e.g. the staging panel's
 /// own, whichever tab is focused by the time it runs); null means the focused repository.</summary>
 public readonly record struct RepoNetworkRequest(

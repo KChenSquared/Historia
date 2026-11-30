@@ -3,8 +3,6 @@ namespace Historia.Services.Settings;
 /// <inheritdoc cref="ISettingsService"/>
 public sealed class SettingsService : ISettingsService, IAsyncDisposable
 {
-    private const int CurrentSchemaVersion = 24;
-
     private static readonly IJsonMigration[] Migrations =
         [new SettingsV0ToV1(), new SettingsV1ToV2(), new SettingsV2ToV3(), new SettingsV3ToV4(), new SettingsV4ToV5(), new SettingsV5ToV6(), new SettingsV6ToV7(), new SettingsV7ToV8(), new SettingsV8ToV9(), new SettingsV9ToV10(), new SettingsV10ToV11(), new SettingsV11ToV12(), new SettingsV12ToV13(), new SettingsV13ToV14(), new SettingsV14ToV15(), new SettingsV15ToV16(), new SettingsV16ToV17(), new SettingsV17ToV18(), new SettingsV18ToV19(), new SettingsV19ToV20(), new SettingsV20ToV21(), new SettingsV21ToV22(), new SettingsV22ToV23(), new SettingsV23ToV24()];
 
@@ -52,14 +50,14 @@ public sealed class SettingsService : ISettingsService, IAsyncDisposable
                 var raw = File.ReadAllText(path);
                 var node = JsonNode.Parse(raw) as JsonObject ?? new JsonObject();
 
-                if (node["schemaVersion"]?.GetValue<int>() > CurrentSchemaVersion)
+                if (node["schemaVersion"]?.GetValue<int>() > AppSettings.CurrentSchemaVersion)
                 {
                     // Newer than this app: keep the on-disk file untouched, run with what we can read.
                     settings = Deserialize(node) ?? new AppSettings();
                 }
                 else
                 {
-                    needsRewrite = MigrationRunner.Run(node, CurrentSchemaVersion, Migrations);
+                    needsRewrite = MigrationRunner.Run(node, AppSettings.CurrentSchemaVersion, Migrations);
                     settings = Deserialize(node) ?? new AppSettings();
                 }
             }
@@ -70,7 +68,7 @@ public sealed class SettingsService : ISettingsService, IAsyncDisposable
             }
         }
 
-        settings = settings with { SchemaVersion = CurrentSchemaVersion };
+        settings = settings with { SchemaVersion = AppSettings.CurrentSchemaVersion };
         var service = new SettingsService(settings, writer);
 
         if (needsRewrite)
@@ -92,7 +90,7 @@ public sealed class SettingsService : ISettingsService, IAsyncDisposable
         lock (_sync)
         {
             oldSettings = _current;
-            newSettings = (mutate(oldSettings) with { SchemaVersion = CurrentSchemaVersion });
+            newSettings = (mutate(oldSettings) with { SchemaVersion = AppSettings.CurrentSchemaVersion });
             if (newSettings == oldSettings)
                 return;
             _current = newSettings;

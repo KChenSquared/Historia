@@ -8,6 +8,11 @@
 /// </summary>
 internal static class RecycleBin
 {
+    /// <summary>An <see cref="AppContext"/> switch the test projects set at start-up, so a test
+    /// run deletes permanently instead of filling the developer's recycle bin. It can only be set
+    /// from inside the process (or its runtimeconfig), never from the environment.</summary>
+    public const string DeleteInsteadOfRecycleSwitch = "Historia.Tests.DeleteInsteadOfRecycle";
+
     /// <summary>Send <paramref name="fullPath"/> (an absolute file or directory path) to the
     /// recycle bin on Windows; permanently delete it on other platforms, or if the shell call
     /// fails or is unavailable. A no-op when the path does not exist.</summary>
@@ -20,7 +25,8 @@ internal static class RecycleBin
         if (!isFile && !isDir)
             return;
 
-        if (OperatingSystem.IsWindows() && TryRecycleWindows(fullPath))
+        var recycle = !AppContext.TryGetSwitch(DeleteInsteadOfRecycleSwitch, out var deleteInstead) || !deleteInstead;
+        if (recycle && OperatingSystem.IsWindows() && TryRecycleWindows(fullPath))
             return;
 
         if (isFile)

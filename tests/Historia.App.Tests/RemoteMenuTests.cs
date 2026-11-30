@@ -18,9 +18,10 @@ public sealed class RemoteMenuTests
     // Build only captures its collaborators for the click handlers, so the tests that never click
     // a dialog-backed item pass null for them.
     private static List<Control> BuildMenu(
-        RemoteInfo remote, IRepoActionBus? actions = null, IExternalLauncher? launcher = null, Func<string, Task?>? copy = null) =>
+        RemoteInfo remote, IRepoActionBus? actions = null, IExternalLauncher? launcher = null, Func<string, Task?>? copy = null,
+        bool isTagRemote = false) =>
         RemoteMenu.Build(remote, null!, null!, null!, actions ?? new RepoActionBus(),
-            launcher ?? new RecordingLauncher(), copy ?? (_ => null));
+            launcher ?? new RecordingLauncher(), copy ?? (_ => null), isTagRemote);
 
     private static string Header(Control c) => Assert.IsType<MenuItem>(c).Header!.ToString()!;
 
@@ -35,11 +36,12 @@ public sealed class RemoteMenuTests
     {
         var items = BuildMenu(Remote("https://example.com/o/r.git"));
 
-        Assert.Equal(10, items.Count);
+        Assert.Equal(13, items.Count);
         var expected = new (int Index, string? Header)[]
         {
             (0, "Open In Browser"), (1, null), (2, "Fetch"), (3, "Prune"), (4, null),
-            (5, "Edit…"), (6, "Set Push URL…"), (7, "Delete…"), (8, null), (9, "Copy URL"),
+            (5, "Sync tags from origin…"), (6, "Use for tags"), (7, null),
+            (8, "Edit…"), (9, "Set Push URL…"), (10, "Delete…"), (11, null), (12, "Copy URL"),
         };
         foreach (var (index, header) in expected)
         {
@@ -53,12 +55,39 @@ public sealed class RemoteMenuTests
     {
         var items = BuildMenu(Remote(@"C:\repos\bare.git"));
 
-        Assert.Equal(8, items.Count);
+        Assert.Equal(11, items.Count);
         Assert.Equal("Fetch", Header(items[0]));
         Assert.DoesNotContain(items.OfType<MenuItem>(), m => m.Header?.ToString() == "Open In Browser");
         Assert.IsType<Separator>(items[2]);
-        Assert.IsType<Separator>(items[6]);
-        Assert.Equal("Copy URL", Header(items[7]));
+        Assert.IsType<Separator>(items[5]);
+        Assert.IsType<Separator>(items[9]);
+        Assert.Equal("Copy URL", Header(items[10]));
+    }
+
+    [AvaloniaFact]
+    public void The_tag_remote_offers_sync_but_not_use_for_tags()
+    {
+        var items = BuildMenu(Remote("https://example.com/o/r.git"), isTagRemote: true);
+
+        Assert.Contains(items.OfType<MenuItem>(), m => m.Header?.ToString() == "Sync tags from origin…");
+        Assert.DoesNotContain(items.OfType<MenuItem>(), m => m.Header?.ToString() == "Use for tags");
+    }
+
+    [AvaloniaFact]
+    public void Tag_items_request_sync_and_use_for_tags_on_that_remote()
+    {
+        var bus = new RepoActionBus();
+        var requests = new List<RepoNetworkRequest>();
+        bus.NetworkActionRequested += (_, r) => requests.Add(r);
+        var items = BuildMenu(Remote("https://example.com/o/r.git", name: "upstream"), bus);
+
+        Click(ItemWithHeader(items, "Sync tags from upstream…"));
+        Click(ItemWithHeader(items, "Use for tags"));
+
+        Assert.Equal(
+            [new RepoNetworkRequest(RepoNetworkAction.SyncTags, "upstream", null),
+             new RepoNetworkRequest(RepoNetworkAction.UseForTags, "upstream", null)],
+            requests);
     }
 
     [AvaloniaFact]

@@ -61,7 +61,7 @@ public sealed class GraphFocusedHeadlessRaceTests : IAsyncDisposable
         return (p.Ok, p.Exhausted, p.RowCount, p.RecordCount, p.OrderVersion);
     }
 
-    [Theory(Timeout = 120_000, Skip = "Flaky on the Windows runner: reading a painted layout intermittently throws IndexOutOfRangeException in ArrayCommitStore. Re-enable once the foreground/headless overlap is made deterministic.")]
+    [Theory(Timeout = 120_000)]
     [InlineData(-1)]
     [InlineData(0)]
     [InlineData(100)]

@@ -24,6 +24,11 @@ public sealed class TerminalSession : IDisposable
     private readonly XTermLib.Terminal _term;
     private readonly object _gate = new();
     private readonly IUiTimer _coalesceTimer;
+    private readonly XTermLib.Buffer.TerminalBuffer _scrollbackBuffer;
+
+    // Lines the normal buffer's scrollback has dropped. Written only under the gate, by the
+    // emulator's trim event while it processes output or a resize.
+    private long _trimmedLines;
 
     private bool _bufferDirtyPending;
     private bool _coalesceTimerArmed;
@@ -127,6 +132,11 @@ public sealed class TerminalSession : IDisposable
         });
 
         _coalesceTimer = _dispatcher.CreateTimer(TimeSpan.FromMilliseconds(16), OnCoalesceTick);
+
+        // The normal buffer is the active one right now and is the only buffer with scrollback;
+        // the alternate buffer never trims.
+        _scrollbackBuffer = _term.Buffer;
+        _scrollbackBuffer.Trimmed += OnScrollbackTrimmed;
 
         _term.TitleChanged += OnEmulatorTitleChanged;
         _term.OscReceived += OnEmulatorOsc;
@@ -248,7 +258,7 @@ public sealed class TerminalSession : IDisposable
     {
         ArgumentNullException.ThrowIfNull(read);
         lock (_gate)
-            return read(new BufferView(_term));
+            return read(new BufferView(_term, _trimmedLines));
     }
 
     // ── pty → emulator pump ─────────────────────────────────────────────────────────────────
@@ -424,6 +434,8 @@ public sealed class TerminalSession : IDisposable
             BufferChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    private void OnScrollbackTrimmed(int count) => _trimmedLines += count;
+
     private void RaiseOnDispatcher(EventHandler? handler)
     {
         if (handler is null)
@@ -442,6 +454,7 @@ public sealed class TerminalSession : IDisposable
         _term.OscReceived -= OnEmulatorOsc;
         _term.DataReceived -= OnEmulatorData;
         _term.ClipboardWriteRequested -= OnEmulatorClipboardWrite;
+        _scrollbackBuffer.Trimmed -= OnScrollbackTrimmed;
 
         try { _coalesceTimer.Dispose(); } catch { /* best effort */ }
         try { _pty.Dispose(); } catch { /* best effort */ }
@@ -453,7 +466,7 @@ public sealed class TerminalSession : IDisposable
 
     // ── buffer view ─────────────────────────────────────────────────────────────────────────
 
-    private sealed class BufferView(XTermLib.Terminal term) : ITerminalBufferView
+    private sealed class BufferView(XTermLib.Terminal term, long normalTrimmedLines) : ITerminalBufferView
     {
         public int Columns => term.Cols;
         public int Rows => term.Rows;
@@ -463,6 +476,10 @@ public sealed class TerminalSession : IDisposable
         public bool IsAlternateBuffer => term.IsAlternateBufferActive;
         public int TotalLines => term.Buffer.Length;
         public int ViewportTop => term.Buffer.YDisp;
+        public long TrimmedLines => term.IsAlternateBufferActive ? 0 : normalTrimmedLines;
+
+        public bool IsWrapped(int line)
+            => line > 0 && line < term.Buffer.Length && term.Buffer.GetLine(line)?.IsWrapped == true;
 
         public string GetLineText(int line)
         {

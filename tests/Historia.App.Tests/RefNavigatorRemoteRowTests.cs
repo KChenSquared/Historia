@@ -187,11 +187,13 @@ public sealed class RefNavigatorRemoteRowTests
             Assert.NotNull(row);
             Assert.NotNull(row!.ContextMenu);
             Assert.Equal(
-                ["Open In Browser", "Fetch", "Prune", "Edit…", "Set Push URL…", "Delete…", "Copy URL"],
+                ["Open In Browser", "Fetch", "Prune", "Sync tags from upstream…", "Use for tags", "Edit…", "Set Push URL…", "Delete…", "Copy URL"],
                 MenuHeaders(row));
 
+            // origin is first in config order, so it is the tag remote and has no "Use for tags".
             var origin = FolderRowNamed(setup.View, "origin");
             Assert.NotNull(origin?.ContextMenu);
+            Assert.DoesNotContain("Use for tags", MenuHeaders(origin!));
         }
         finally
         {

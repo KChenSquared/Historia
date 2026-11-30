@@ -48,4 +48,14 @@ public interface ITerminalBufferView
 
     /// <summary>Plain text of one absolute line (trailing blanks trimmed).</summary>
     string GetLineText(int line);
+
+    /// <summary>True when absolute <paramref name="line"/> continues the line above it (a soft
+    /// wrap rather than a hard line break). Out of range → false.</summary>
+    bool IsWrapped(int line);
+
+    /// <summary>Total lines the active buffer's scrollback has dropped since the session
+    /// started; it only grows. Absolute line <c>n</c> has the stable line <c>n + TrimmedLines</c>,
+    /// which does not move when older lines are trimmed. The alternate buffer has no
+    /// scrollback, so it reports 0.</summary>
+    long TrimmedLines { get; }
 }

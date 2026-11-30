@@ -18,4 +18,10 @@ public sealed record RepoLayout
     /// launches.
     /// </summary>
     public bool SshOnly { get; init; }
+
+    /// <summary>
+    /// The remote fetches bring tags from; every other remote is fetched with <c>--no-tags</c>.
+    /// Null means the default, the first remote in git config order. Persists across launches.
+    /// </summary>
+    public string? TagRemote { get; init; }
 }

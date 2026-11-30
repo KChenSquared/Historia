@@ -7,6 +7,7 @@ public enum RefRowTone
     Accent,
     Muted,
     Faint,
+    Warning,
 }
 
 /// <summary>
@@ -52,9 +53,15 @@ public sealed class RefFolderRowViewModel : RefRowViewModel
         string tooltip,
         RemoteInfo? remote = null,
         bool isRemoteRoot = false,
-        int cloudNumber = 0)
+        int cloudNumber = 0,
+        bool isTagRemote = false,
+        bool hasDivergentTags = false)
         : base(host)
     {
+        IsTagRemote = isTagRemote && remote is not null;
+        ShowSyncTags = IsTagRemote && hasDivergentTags;
+        SyncTagsTooltip = $"Sync tags from {segment}";
+        SyncTagsCommand = new RelayCommand(() => host.SyncTags(segment));
         Section = section;
         Segment = segment;
         Path = path;
@@ -106,6 +113,17 @@ public sealed class RefFolderRowViewModel : RefRowViewModel
 
     /// <summary>The cloud's number as text, empty for a plain cloud.</summary>
     public string CloudNumberText => CloudNumber > 0 ? CloudNumber.ToString(CultureInfo.InvariantCulture) : "";
+
+    /// <summary>True when this remote is the repository's tag remote: fetches bring tags from it only.</summary>
+    public bool IsTagRemote { get; }
+
+    /// <summary>True on the tag remote while local tags are recorded as differing from it.</summary>
+    public bool ShowSyncTags { get; }
+
+    public string SyncTagsTooltip { get; }
+
+    /// <summary>Replaces the tags that differ from this remote; the network runner confirms first.</summary>
+    public IRelayCommand SyncTagsCommand { get; }
 }
 
 /// <summary>A plain leaf: a message such as "Loading…", the detached HEAD, or an action row.</summary>
@@ -144,6 +162,8 @@ public class RefLeafRowViewModel : RefRowViewModel
 
     public bool IsFaint => Tone == RefRowTone.Faint;
 
+    public bool IsWarning => Tone == RefRowTone.Warning;
+
     /// <summary>True for the checked-out branch or the detached HEAD: bold, with a marker dot.</summary>
     public bool IsCurrent { get; }
 
@@ -178,18 +198,32 @@ public sealed class RefBranchRowViewModel : RefLeafRowViewModel
     public bool IsRemote { get; }
 }
 
-/// <summary>A tag with a delete button and a context menu that pushes it to each remote.</summary>
+/// <summary>A tag with a delete button and a context menu that pushes it to each remote. A tag
+/// a remote holds at a different commit shows in the warning tone and leads its menu with a
+/// replacement from each such remote.</summary>
 public sealed class RefTagRowViewModel : RefLeafRowViewModel
 {
-    internal RefTagRowViewModel(RefNavigatorViewModel host, TagInfo tag, IReadOnlyList<string> remotes, Action press)
-        : base(host, tag.Name, 0, RefRowTone.Normal, press)
+    internal RefTagRowViewModel(
+        RefNavigatorViewModel host, TagInfo tag, IReadOnlyList<string> remotes, IReadOnlyList<string> divergentRemotes, Action press)
+        : base(host, tag.Name, 0, divergentRemotes.Count > 0 ? RefRowTone.Warning : RefRowTone.Normal, press,
+            tooltip: divergentRemotes.Count > 0 ? $"{tag.Name} — differs from {string.Join(", ", divergentRemotes)}" : null)
     {
         Tag = tag;
         var name = RefMenuItemViewModel.TrimName(tag.Name);
-        var items = remotes
-            .Select(remote => new RefMenuItemViewModel($"Push {name} to {remote}", host.PushTagCommand, new RefTagPushTarget(tag, remote)))
-            .ToList();
+        var items = new List<RefMenuItemViewModel>();
+        foreach (var remote in divergentRemotes)
+        {
+            items.Add(new RefMenuItemViewModel(
+                divergentRemotes.Count == 1 ? "Replace with remote" : $"Replace with {remote}",
+                host.ReplaceTagCommand, new RefTagReplaceTarget(tag, remote)));
+        }
         if (items.Count > 0)
+            items.Add(RefMenuItemViewModel.Separator);
+
+        var pushStart = items.Count;
+        items.AddRange(remotes
+            .Select(remote => new RefMenuItemViewModel($"Push {name} to {remote}", host.PushTagCommand, new RefTagPushTarget(tag, remote))));
+        if (items.Count > pushStart)
             items.Add(RefMenuItemViewModel.Separator);
         items.Add(new RefMenuItemViewModel($"Delete tag {name}", host.DeleteTagCommand, this));
         MenuItems = items;
@@ -197,13 +231,16 @@ public sealed class RefTagRowViewModel : RefLeafRowViewModel
 
     public TagInfo Tag { get; }
 
-    /// <summary>The context menu: one unforced push per remote, offered whether or not the remote
-    /// already has the tag, then Delete.</summary>
+    /// <summary>The context menu: the replacements first when a remote's tag differs, then one
+    /// unforced push per remote, offered whether or not the remote already has the tag, then Delete.</summary>
     public IReadOnlyList<RefMenuItemViewModel> MenuItems { get; }
 }
 
 /// <summary>A tag and the remote a context menu item pushes it to.</summary>
 public sealed record RefTagPushTarget(TagInfo Tag, string Remote);
+
+/// <summary>A tag and the remote a context menu item replaces it from.</summary>
+public sealed record RefTagReplaceTarget(TagInfo Tag, string Remote);
 
 /// <summary>A stash entry with an Apply, Apply and drop, New branch and Drop menu.</summary>
 public sealed class RefStashRowViewModel : RefLeafRowViewModel

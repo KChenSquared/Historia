@@ -167,6 +167,8 @@ public sealed class RepoNetworkActionRunner : IRepoNetworkActionRunner
 
     public event EventHandler<RepoNetworkProgress>? ProgressChanged;
 
+    private readonly IRepoLayoutService? _repoLayout;
+
     public RepoNetworkActionRunner(
         IRepoActionBus actionBus,
         IWorkspaceService workspace,
@@ -178,8 +180,10 @@ public sealed class RepoNetworkActionRunner : IRepoNetworkActionRunner
         IRepoIdentityService identity,
         IGraphLayoutService graph,
         ISettingsService settings,
-        IUiDispatcher ui)
+        IUiDispatcher ui,
+        IRepoLayoutService? repoLayout = null)
     {
+        _repoLayout = repoLayout;
         _workspace = workspace;
         _notifications = notifications;
         _dialogs = dialogs;
@@ -261,6 +265,9 @@ public sealed class RepoNetworkActionRunner : IRepoNetworkActionRunner
         RepoNetworkAction.PushTag => "Push tag",
         RepoNetworkAction.FastForwardBranch => "Fast-forward",
         RepoNetworkAction.MergeAndPush => "Merge and push",
+        RepoNetworkAction.ReplaceTags => "Replace tags",
+        RepoNetworkAction.SyncTags => "Sync tags",
+        RepoNetworkAction.UseForTags => "Use for tags",
         _ => op.ToString(),
     };
 
@@ -562,6 +569,52 @@ public sealed class RepoNetworkActionRunner : IRepoNetworkActionRunner
         if (BusyLabel(repo) is { } busyWith)
         {
             NotifyBusy(repo, busyWith);
+            return;
+        }
+
+        // Replacing asks before it takes the gate, and takes the gate itself afterwards; the
+        // dialog never holds it.
+        if (op == RepoNetworkAction.ReplaceTags && request.Remote is null && request.Tag is not null)
+        {
+            _notifications.Publish(NotificationSeverity.Warning, "No tag or remote to replace from.");
+            AppLog.Write(AppLogLevel.Warn, "invalid_request", "ReplaceTags requested with a Tag but no Remote.");
+            return;
+        }
+
+        if (op is RepoNetworkAction.SyncTags or RepoNetworkAction.UseForTags)
+        {
+            if (string.IsNullOrEmpty(request.Remote))
+            {
+                _notifications.Publish(NotificationSeverity.Warning, "No remote to sync tags with.");
+                AppLog.Write(AppLogLevel.Warn, "invalid_request", $"{op} requested without Remote specified.");
+                return;
+            }
+            if (_repoLayout is null)
+            {
+                _notifications.Publish(NotificationSeverity.Warning, "Tag remotes are not available here.");
+                AppLog.Write(AppLogLevel.Warn, "invalid_request", $"{op} requested but no layout service is registered to hold the tag remote.");
+                return;
+            }
+
+            if (op == RepoNetworkAction.SyncTags)
+                await TagConflictPrompt.SyncAsync(repo, request.Remote, this, _dialogs, _notifications, _repoLayout);
+            else
+                await TagConflictPrompt.UseForTagsAsync(repo, request.Remote, _repoLayout, _notifications);
+            return;
+        }
+
+        if (op == RepoNetworkAction.ReplaceTags)
+        {
+            var selection = repo.State.DivergentTags
+                .Where(d => (request.Remote is null || d.Remote == request.Remote) && (request.Tag is null || d.Tag == request.Tag))
+                .ToList();
+            if (selection.Count == 0)
+            {
+                _notifications.Publish(NotificationSeverity.Info, "No tags differ from the remote.");
+                return;
+            }
+
+            await TagConflictPrompt.ReplaceAsync(repo, selection, this, _dialogs, _notifications);
             return;
         }
 

@@ -27,8 +27,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Internal storage-resolution seams are exercised from the test project. -->
+    <!-- Internal seams (storage resolution, the recycle-bin test switch) are used by the test projects. -->
     <InternalsVisibleTo Include="Historia.Tests" />
+    <InternalsVisibleTo Include="Historia.App.Tests" />
   </ItemGroup>
 
 </Project>

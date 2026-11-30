@@ -199,6 +199,13 @@ public sealed class RepoNetworkErrorRoutingTests
         /// <summary>Tags the pushed <c>main</c> as <paramref name="tag"/> on the remote and in the
         /// clone, then moves the remote's tag to a commit pushed from another clone, as re-cutting
         /// a release does.</summary>
+        /// <summary>Adds the same bare remote under another name, after origin in config order.</summary>
+        public PushFixture AddRemote(string name)
+        {
+            RunGit(LocalPath, "remote", "add", name, RemotePath);
+            return this;
+        }
+
         public PushFixture MoveRemoteTag(string tag)
         {
             RunGit(LocalPath, "tag", tag, "origin/main");
@@ -742,6 +749,186 @@ public sealed class RepoNetworkErrorRoutingTests
         var warning = Assert.Single(h.Notify.Published, n => n.Severity == NotificationSeverity.Warning);
         Assert.Equal($"Auto-fetch of {repo.DisplayName}: tag v1 points to a different commit on origin.", warning.Message);
         Assert.Equal("Replace local v1", Assert.Single(warning.Actions).Label);
+    }
+
+    [AvaloniaFact]
+    public async Task ReplaceTags_for_one_tag_confirms_then_moves_only_that_tag()
+    {
+        using var fixture = new PushFixture().MoveRemoteTag("v1").MoveRemoteTag("v2");
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+        var remoteV1 = PushFixture.Rev(fixture.RemotePath, "v1");
+        var remoteV2 = PushFixture.Rev(fixture.RemotePath, "v2");
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(RepoNetworkAction.Fetch));
+        Assert.Equal(["v1", "v2"], ctx.State.DivergentTags.Select(d => d.Tag));
+        var request = new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, "origin", null, Repo: ctx, Tag: "v1");
+
+        // Declined: nothing moves.
+        h.Bus.RequestNetworkAction(request);
+        await WaitUntilAsync(() => h.Dialogs.ConfirmDestructiveCalls == 1);
+        Assert.NotEqual(remoteV1, PushFixture.Rev(fixture.LocalPath, "v1"));
+        Assert.Equal(["v1", "v2"], ctx.State.DivergentTags.Select(d => d.Tag));
+
+        // Confirmed: only v1 moves.
+        h.Dialogs.ConfirmAnswer = true;
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(request));
+
+        Assert.Equal(2, h.Dialogs.ConfirmDestructiveCalls);
+        Assert.Equal(remoteV1, PushFixture.Rev(fixture.LocalPath, "v1"));
+        Assert.NotEqual(remoteV2, PushFixture.Rev(fixture.LocalPath, "v2"));
+        Assert.Equal(["v2"], ctx.State.DivergentTags.Select(d => d.Tag));
+    }
+
+    [AvaloniaFact]
+    public async Task ReplaceTags_with_no_target_replaces_every_divergent_tag()
+    {
+        using var fixture = new PushFixture().MoveRemoteTag("v1").MoveRemoteTag("v2");
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(RepoNetworkAction.Fetch));
+        h.Dialogs.ConfirmAnswer = true;
+
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(
+            new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, null, null, Repo: ctx)));
+
+        Assert.Equal(1, h.Dialogs.ConfirmDestructiveCalls);
+        Assert.Contains("'v1'", h.Dialogs.LastEffect);
+        Assert.Contains("'v2'", h.Dialogs.LastEffect);
+        Assert.Equal(PushFixture.Rev(fixture.RemotePath, "v1"), PushFixture.Rev(fixture.LocalPath, "v1"));
+        Assert.Equal(PushFixture.Rev(fixture.RemotePath, "v2"), PushFixture.Rev(fixture.LocalPath, "v2"));
+        Assert.Empty(ctx.State.DivergentTags);
+        Assert.Contains(h.Notify.Published, n => n.Severity == NotificationSeverity.Success && n.Message == "Replaced 2 tags with origin's.");
+    }
+
+    [AvaloniaFact]
+    public async Task ReplaceTags_with_nothing_divergent_asks_nothing()
+    {
+        using var fixture = new PushFixture();
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+
+        _ = h.Runner;
+        h.Bus.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, null, null, Repo: ctx));
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(0, h.Dialogs.ConfirmDestructiveCalls);
+        var info = Assert.Single(h.Notify.Published, n => n.Severity == NotificationSeverity.Info);
+        Assert.Equal("No tags differ from the remote.", info.Message);
+    }
+
+    [AvaloniaFact]
+    public async Task ReplaceTags_with_only_a_remote_replaces_its_tags()
+    {
+        using var fixture = new PushFixture().MoveRemoteTag("v1").MoveRemoteTag("v2");
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(RepoNetworkAction.Fetch));
+        h.Dialogs.ConfirmAnswer = true;
+
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(
+            new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, "origin", null, Repo: ctx)));
+
+        Assert.Equal(1, h.Dialogs.ConfirmDestructiveCalls);
+        Assert.Equal(PushFixture.Rev(fixture.RemotePath, "v1"), PushFixture.Rev(fixture.LocalPath, "v1"));
+        Assert.Equal(PushFixture.Rev(fixture.RemotePath, "v2"), PushFixture.Rev(fixture.LocalPath, "v2"));
+        Assert.Empty(ctx.State.DivergentTags);
+    }
+
+    [AvaloniaFact]
+    public async Task ReplaceTags_with_a_tag_but_no_remote_is_refused()
+    {
+        using var fixture = new PushFixture();
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+        ctx.State.RecordTagFetch("origin", ["v1"]);
+
+        _ = h.Runner;
+        h.Bus.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, null, null, Repo: ctx, Tag: "v1"));
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(0, h.Dialogs.ConfirmDestructiveCalls);
+        var warning = Assert.Single(h.Notify.Published, n => n.Severity == NotificationSeverity.Warning);
+        Assert.Equal("No tag or remote to replace from.", warning.Message);
+    }
+
+    [AvaloniaFact]
+    public async Task SyncTags_on_the_tag_remote_replaces_its_divergent_tags()
+    {
+        using var fixture = new PushFixture().MoveRemoteTag("v1");
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(RepoNetworkAction.Fetch));
+        Assert.Equal(["v1"], ctx.State.DivergentTags.Select(d => d.Tag));
+        h.Dialogs.ConfirmAnswer = true;
+
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(
+            new RepoNetworkRequest(RepoNetworkAction.SyncTags, "origin", null, Repo: ctx)));
+
+        Assert.Equal(1, h.Dialogs.ConfirmDestructiveCalls);
+        Assert.Equal(PushFixture.Rev(fixture.RemotePath, "v1"), PushFixture.Rev(fixture.LocalPath, "v1"));
+        Assert.Empty(ctx.State.DivergentTags);
+    }
+
+    [AvaloniaFact]
+    public async Task SyncTags_on_another_remote_warns_then_refreshes_all_tags_and_switches()
+    {
+        using var fixture = new PushFixture().MoveRemoteTag("v1").AddRemote("mirror");
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+        var layout = h.Services.GetRequiredService<IRepoLayoutService>();
+        h.Dialogs.ConfirmAnswer = true;
+
+        await h.RunToIdleAsync(() => h.Bus.RequestNetworkAction(
+            new RepoNetworkRequest(RepoNetworkAction.SyncTags, "mirror", null, Repo: ctx)));
+
+        Assert.Equal(1, h.Dialogs.ConfirmDestructiveCalls);
+        Assert.Contains("mirror is not this repository's tag remote (origin)", h.Dialogs.LastEffect);
+        Assert.Equal(PushFixture.Rev(fixture.RemotePath, "v1"), PushFixture.Rev(fixture.LocalPath, "v1"));
+        Assert.Equal("mirror", layout.Get(ctx.RepositoryPath).TagRemote);
+    }
+
+    [AvaloniaFact]
+    public async Task SyncTags_without_a_remote_is_refused()
+    {
+        using var fixture = new PushFixture();
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+
+        _ = h.Runner;
+        h.Bus.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.SyncTags, null, null, Repo: ctx));
+        Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(0, h.Dialogs.ConfirmDestructiveCalls);
+        var warning = Assert.Single(h.Notify.Published, n => n.Severity == NotificationSeverity.Warning);
+        Assert.Equal("No remote to sync tags with.", warning.Message);
+    }
+
+    [AvaloniaFact]
+    public async Task UseForTags_switches_without_a_dialog()
+    {
+        using var fixture = new PushFixture().AddRemote("mirror");
+        await using var h = new Harness();
+        var ctx = await h.OpenAsync(fixture.LocalPath);
+        var layout = h.Services.GetRequiredService<IRepoLayoutService>();
+
+        // Nothing is fetched, so no network operation runs to idle; wait for the switch itself.
+        _ = h.Runner;
+        h.Bus.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.UseForTags, "mirror", null, Repo: ctx));
+        await WaitUntilAsync(() => layout.Get(ctx.RepositoryPath).TagRemote is not null);
+
+        Assert.Equal(0, h.Dialogs.ConfirmDestructiveCalls);
+        Assert.Equal("mirror", layout.Get(ctx.RepositoryPath).TagRemote);
+        Assert.Equal("Tags are now fetched from mirror.", Assert.Single(h.Notify.Published, n => n.Severity == NotificationSeverity.Info).Message);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 500 && !condition(); i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            await Task.Delay(20);
+        }
+        Assert.True(condition());
     }
 
     // ── stale lock files ──

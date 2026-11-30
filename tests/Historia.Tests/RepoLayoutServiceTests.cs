@@ -81,6 +81,38 @@ public class RepoLayoutServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task TagRemote_persists_across_a_reload()
+    {
+        var svc = new RepoLayoutService();
+        Assert.Null(svc.Get(Repo).TagRemote);
+
+        await svc.UpdateAsync(Repo, l => l with { TagRemote = "upstream" });
+        Assert.Equal("upstream", svc.Get(Repo).TagRemote);
+        await svc.FlushAsync();
+
+        var reloaded = new RepoLayoutService();
+        Assert.Equal("upstream", reloaded.Get(Repo).TagRemote);
+        Assert.Null(reloaded.Get(@"D:\other").TagRemote);
+    }
+
+    [WindowsFact]
+    public void An_old_file_reads_TagRemote_as_null()
+    {
+        var v2 = """
+        {
+          "schemaVersion": 2,
+          "repos": { "c:\\work\\myrepo": { "sshOnly": true } }
+        }
+        """;
+        File.WriteAllText(AppPaths.RepoLayoutFile, v2);
+
+        var svc = new RepoLayoutService();
+
+        Assert.True(svc.Get(Repo).SshOnly);
+        Assert.Null(svc.Get(Repo).TagRemote);
+    }
+
+    [Fact]
     public async Task Widths_are_not_persisted_across_a_reload()
     {
         var svc = new RepoLayoutService();

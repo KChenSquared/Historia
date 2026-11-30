@@ -57,12 +57,17 @@ public sealed partial class CommitGraphControl : IGraphMenuActions
         IReadOnlyList<GitObjectId> multi = _multiSelect.Count > 1
             ? _multiSelect.OrderByDescending(r => r).Select(r => l.Layout.Commits[r].Id).ToList()
             : [];
+        var clickedRefs = GraphContextMenu.ClickedRefs(clicked);
         var target = new GraphMenuTarget(
             l.Layout.Commits[row].Id,
             GraphContextMenu.RefsForRow(rowDecorations, clicked, current),
             current,
             ctx.State.Remotes.Select(r => r.Name).ToList(),
-            multi);
+            multi,
+            clickedRefs,
+            ctx.State.DivergentTags
+                .GroupBy(d => d.Tag, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g.Select(d => d.Remote)], StringComparer.Ordinal));
         return GraphContextMenu.Build(target, this);
     }
 
@@ -125,6 +130,14 @@ public sealed partial class CommitGraphControl : IGraphMenuActions
     {
         if (_context is { } ctx)
             _actionBus.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.PushTag, remote, null, Repo: ctx, Tag: tag));
+        return Task.CompletedTask;
+    }
+
+    // Replacing moves a local ref, so the runner confirms before it fetches.
+    Task IGraphMenuActions.ReplaceTag(string tag, string remote)
+    {
+        if (_context is { } ctx)
+            _actionBus.RequestNetworkAction(new RepoNetworkRequest(RepoNetworkAction.ReplaceTags, remote, null, Repo: ctx, Tag: tag));
         return Task.CompletedTask;
     }
 

@@ -21,5 +21,8 @@ internal static class TestStateIsolation
         Environment.SetEnvironmentVariable("HISTORIA_LOG", null);
 
         AppPaths.OverrideProcessForTesting(StateDirectory);
+
+        // Discard tests remove untracked files; they must not land in the developer's recycle bin.
+        AppContext.SetSwitch(RecycleBin.DeleteInsteadOfRecycleSwitch, true);
     }
 }

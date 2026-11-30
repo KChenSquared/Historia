@@ -48,7 +48,7 @@ public class StagingPanelDiscardTests : IDisposable
         var stagedMenu = stagedRow.ContextMenu;
         Assert.NotNull(stagedMenu);
         var stagedItems = stagedMenu.Items.OfType<MenuItem>().ToList();
-        Assert.DoesNotContain(stagedItems, mi => mi.Header?.ToString() == "Discard changes");
+        Assert.DoesNotContain(stagedItems, mi => mi.Header?.ToString() is "Discard changes in file" or "Discard selected file(s)" or "Discard all changes");
         Assert.Contains(stagedItems, mi => mi.Header?.ToString() == "Open file location");
         Assert.Contains(stagedItems, mi => mi.Header?.ToString() == "Copy path");
 
@@ -56,9 +56,46 @@ public class StagingPanelDiscardTests : IDisposable
         var changesMenu = changesRow.ContextMenu;
         Assert.NotNull(changesMenu);
         var changesItems = changesMenu.Items.OfType<MenuItem>().ToList();
-        Assert.Contains(changesItems, mi => mi.Header?.ToString() == "Discard changes");
+        Assert.Contains(changesItems, mi => mi.Header?.ToString() == "Discard changes in file");
+        Assert.Contains(changesItems, mi => mi.Header?.ToString() == "Discard all changes");
 
         window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task Discard_selected_from_menu_discards_checked()
+    {
+        var one = System.IO.Path.Combine(_fixture.Path, "f.txt");
+        await File.WriteAllTextAsync(one, "edited\n");
+        await File.WriteAllTextAsync(System.IO.Path.Combine(_fixture.Path, "one.txt"), "one\n");
+        await File.WriteAllTextAsync(System.IO.Path.Combine(_fixture.Path, "two.txt"), "two\n");
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        do
+        {
+            await _context.State.RefreshStatusAsync();
+        }
+        while ((_context.State.Status.Unstaged.Count < 1 || _context.State.Status.Untracked.Count < 2) && DateTime.UtcNow < deadline);
+        var panel = ShowPanel(out _);
+        var rows = panel.ViewModel.Changes.OfType<FileRowViewModel>().ToDictionary(r => r.Path);
+        rows["f.txt"].IsChecked = true;
+        rows["one.txt"].IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+
+        var changeRow = panel.ChangesList.GetVisualDescendants().OfType<Border>()
+            .Single(b => b.Name == "ChangeRow" && b.DataContext == rows["f.txt"]);
+        var menu = changeRow.ContextMenu!;
+        menu.Open(changeRow);
+        Dispatcher.UIThread.RunJobs();
+        var item = menu.Items.OfType<MenuItem>().Single(mi => mi.Header?.ToString() == "Discard selected file(s)");
+        Assert.True(item.IsVisible);
+
+        await ((IAsyncRelayCommand)item.Command!).ExecuteAsync(null);
+        Dispatcher.UIThread.RunJobs();
+        menu.Close();
+
+        Assert.Equal("init", (await File.ReadAllTextAsync(one)).Trim());
+        Assert.False(File.Exists(System.IO.Path.Combine(_fixture.Path, "one.txt")));
+        Assert.True(File.Exists(System.IO.Path.Combine(_fixture.Path, "two.txt")));
     }
 
     [AvaloniaFact]

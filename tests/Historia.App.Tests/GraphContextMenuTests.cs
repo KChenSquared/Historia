@@ -4,7 +4,8 @@ namespace HistoriaApp.Tests;
 /// The graph's one context menu for a commit: a submenu per branch and tag at the top in a fixed
 /// order, remote branches nested under the local branch of the same name, the commit's own items
 /// once each below, every item reaching the right operation, and divergence items loaded the first
-/// time a branch submenu opens.
+/// time a branch submenu opens. A right-clicked label also gets a direct copy item for itself
+/// just above the commit's Copy submenu.
 /// </summary>
 [Trait("tier", "ui")]
 public sealed class GraphContextMenuTests
@@ -40,6 +41,7 @@ public sealed class GraphContextMenuTests
         public Task DeleteLocal(string name) => Record($"delete-local {name}");
         public Task DeleteRemote(string remote, string name) => Record($"delete-remote {remote} {name}");
         public Task PushTag(string tag, string remote) => Record($"push-tag {tag} {remote}");
+        public Task ReplaceTag(string tag, string remote) => Record($"replace-tag {tag} {remote}");
         public Task DeleteTag(string tag) => Record($"delete-tag {tag}");
         public Task Copy(string text) => Record($"copy {text}");
         public Task CopyMessage(GitObjectId id) => Record($"copy-message {id}");
@@ -66,8 +68,16 @@ public sealed class GraphContextMenuTests
         };
 
     private static GraphMenuTarget Target(IReadOnlyList<GraphMenuRef> refs, string? current = "develop",
-        IReadOnlyList<string>? remotes = null, IReadOnlyList<GitObjectId>? multi = null) =>
-        new(Sha, refs, current, remotes ?? ["origin"], multi ?? []);
+        IReadOnlyList<string>? remotes = null, IReadOnlyList<GitObjectId>? multi = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? divergent = null) =>
+        new(Sha, refs, current, remotes ?? ["origin"], multi ?? [], DivergentTags: divergent);
+
+    /// <summary>The target for a right-click on <paramref name="clicked"/>: the row holds
+    /// <paramref name="row"/> (just the label when none are given) and the clicked refs come from
+    /// the label itself.</summary>
+    private static GraphMenuTarget ClickedTarget(GraphDecoration clicked, params GraphDecoration[] row) =>
+        new(Sha, GraphContextMenu.RefsForRow(row.Length > 0 ? row : [clicked], clicked, "develop"), "develop", ["origin"], [],
+            GraphContextMenu.ClickedRefs(clicked));
 
     private static IReadOnlyList<GraphMenuRef> Refs(params GraphDecoration[] decos) =>
         GraphContextMenu.RefsForRow(decos, null, "develop");
@@ -177,7 +187,7 @@ public sealed class GraphContextMenuTests
         var items = GraphContextMenu.Build(Target(refs, remotes: ["origin", "upstream"], multi: [Sha, Other1, Other2]), new RecordingActions());
 
         var leaves = LeafHeaders(items).ToList();
-        var perSubmenu = new HashSet<string> { "Copy name", "Copy tag name", "Delete…", "Merge into develop" };
+        var perSubmenu = new HashSet<string> { "Copy branch name", "Copy tag name", "Delete…", "Merge into develop" };
         var duplicates = leaves.Where(h => !perSubmenu.Contains(h))
             .GroupBy(h => h).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
         Assert.Empty(duplicates);
@@ -219,7 +229,7 @@ public sealed class GraphContextMenuTests
         var sub = Children(Item(items, "origin/feat"));
         Click(Item(sub, "Checkout origin/feat as a new branch"));
         Click(Item(sub, "Delete…"));
-        Click(Item(sub, "Copy name"));
+        Click(Item(sub, "Copy branch name"));
         Assert.Equal(["tracking feat origin/feat", "delete-remote origin feat", "copy origin/feat"], a.Calls);
     }
 
@@ -232,7 +242,7 @@ public sealed class GraphContextMenuTests
         var sub = Children(Item(items, "feat"));
         Click(Item(sub, "Rename…"));
         Click(Item(sub, "Delete local…"));
-        Click(Item(sub, "Copy name"));
+        Click(Item(sub, "Copy branch name"));
         Assert.Equal(["rename feat", "delete-local feat", "copy feat"], a.Calls);
     }
 
@@ -298,6 +308,62 @@ public sealed class GraphContextMenuTests
     }
 
     [AvaloniaFact]
+    public void A_divergent_tag_submenu_offers_replace_with_remote_first()
+    {
+        var a = new RecordingActions();
+        var divergent = new Dictionary<string, IReadOnlyList<string>> { ["v1"] = ["origin"] };
+        var items = GraphContextMenu.Build(Target(Refs(Deco(DecorationType.Tag, "v1")), divergent: divergent), a);
+
+        var sub = Children(Item(items, "v1 (tag)"));
+        Assert.Equal(["Replace with remote", "Push v1 to origin", "Delete tag v1", "Copy tag name"], Headers(sub));
+        Assert.IsType<Separator>(sub[1]);
+        Assert.IsType<Separator>(sub[3]);
+        Click(Item(sub, "Replace with remote"));
+        Assert.Equal(["replace-tag v1 origin"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void A_tag_divergent_on_two_remotes_offers_one_item_per_remote()
+    {
+        var a = new RecordingActions();
+        var divergent = new Dictionary<string, IReadOnlyList<string>> { ["v1"] = ["origin", "upstream"] };
+        var items = GraphContextMenu.Build(
+            Target(Refs(Deco(DecorationType.Tag, "v1")), remotes: ["origin", "upstream"], divergent: divergent), a);
+
+        var sub = Children(Item(items, "v1 (tag)"));
+        Assert.Equal(
+            ["Replace with origin", "Replace with upstream", "Push v1 to origin", "Push v1 to upstream", "Delete tag v1", "Copy tag name"],
+            Headers(sub));
+        Click(Item(sub, "Replace with upstream"));
+        Assert.Equal(["replace-tag v1 upstream"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void A_matching_tag_submenu_is_unchanged()
+    {
+        var divergent = new Dictionary<string, IReadOnlyList<string>> { ["other"] = ["origin"] };
+        var items = GraphContextMenu.Build(
+            Target(Refs(Deco(DecorationType.Tag, "v1")), remotes: ["origin", "upstream"], divergent: divergent), new RecordingActions());
+
+        var sub = Children(Item(items, "v1 (tag)"));
+        Assert.Equal(["Push v1 to origin", "Push v1 to upstream", "Delete tag v1", "Copy tag name"], Headers(sub));
+        Assert.IsType<Separator>(sub[2]);
+    }
+
+    [AvaloniaFact]
+    public void A_divergent_tag_without_remotes_still_leads_with_its_replacement_and_one_separator()
+    {
+        var divergent = new Dictionary<string, IReadOnlyList<string>> { ["v1"] = ["origin"] };
+        var items = GraphContextMenu.Build(
+            Target(Refs(Deco(DecorationType.Tag, "v1")), remotes: [], divergent: divergent), new RecordingActions());
+
+        var sub = Children(Item(items, "v1 (tag)"));
+        Assert.Equal(["Replace with remote", "Delete tag v1", "Copy tag name"], Headers(sub));
+        Assert.IsType<Separator>(sub[1]);
+        Assert.Equal(5, sub.Count);
+    }
+
+    [AvaloniaFact]
     public void Tag_submenu_copies_tag_name()
     {
         var a = new RecordingActions();
@@ -319,7 +385,7 @@ public sealed class GraphContextMenuTests
 
         Assert.DoesNotContain(Headers(items), h => h.EndsWith("/main", StringComparison.Ordinal));
         var main = Children(Item(items, "main"));
-        Assert.Equal(["Checkout main", "Push and create pull request…", "Rename…", "Delete local…", "origin/main", "upstream/main", "Copy name"], Headers(main));
+        Assert.Equal(["Checkout main", "Push and create pull request…", "Rename…", "Delete local…", "origin/main", "upstream/main", "Copy branch name"], Headers(main));
         Assert.IsType<Separator>(main[^2]);
         foreach (var remote in new[] { "origin", "upstream" })
             Assert.Equal(["Merge into develop", "Delete…"], Headers(Children(Item(main, $"{remote}/main"))));
@@ -358,7 +424,7 @@ public sealed class GraphContextMenuTests
         var items = GraphContextMenu.Build(Target(refs), a);
 
         var sub = Children(Item(items, "origin/feat"));
-        Assert.Equal(["Checkout origin/feat as a new branch", "Merge into develop", "Create pull request…", "Delete…", "Copy name"], Headers(sub));
+        Assert.Equal(["Checkout origin/feat as a new branch", "Merge into develop", "Create pull request…", "Delete…", "Copy branch name"], Headers(sub));
         Click(Item(sub, "Merge into develop"));
         Assert.Equal(["merge origin/feat"], a.Calls);
 
@@ -390,6 +456,128 @@ public sealed class GraphContextMenuTests
         foreach (var m in Children(Item(items, "Copy")).OfType<MenuItem>())
             Click(m);
         Assert.Equal([$"copy {Sha}", "copy 0123456", $"copy-message {Sha}"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void Clicked_local_label_gets_direct_copy_branch_name()
+    {
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(Deco(DecorationType.LocalBranch, "main", true, ["origin"])), a);
+
+        Assert.Equal(["Copy branch name", "Copy"], Headers(items).TakeLast(2));
+        Click(Item(items, "Copy branch name"));
+        Assert.Equal(["copy main"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void Clicked_stacked_label_copies_its_own_branch_not_a_sibling()
+    {
+        var head = Deco(DecorationType.LocalBranch, "main", true, ["origin"],
+            [new GraphDecorationInput(DecorationType.LocalBranch, "feat", IsLocal: true),
+             new GraphDecorationInput(DecorationType.Tag, "v2")]);
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(head), a);
+
+        Assert.Single(Headers(items), "Copy branch name");
+        Click(Item(items, "Copy branch name"));
+        Assert.Equal(["copy main"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void Clicked_sibling_copies_that_sibling()
+    {
+        var head = Deco(DecorationType.LocalBranch, "main", true, ["origin"],
+            [new GraphDecorationInput(DecorationType.LocalBranch, "feat", IsLocal: true)]);
+        var featRow = Deco(DecorationType.LocalBranch, "feat", true);
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(featRow, head), a);
+
+        Assert.Equal(["feat", "main"], Headers(items).Take(2));
+        Assert.Single(Headers(items), "Copy branch name");
+        Click(Item(items, "Copy branch name"));
+        Assert.Equal(["copy feat"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void Clicked_remote_label_copies_remote_qualified_name()
+    {
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(Deco(DecorationType.RemoteBranch, "feat", false, ["origin"])), a);
+
+        Assert.Single(Headers(items), "Copy branch name");
+        Click(Item(items, "Copy branch name"));
+        Assert.Equal(["copy origin/feat"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void Clicked_remote_label_without_known_remote_copies_bare_name()
+    {
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(Deco(DecorationType.RemoteBranch, "feat", false)), a);
+
+        Assert.Single(Headers(items), "Copy branch name");
+        Click(Item(items, "Copy branch name"));
+        Assert.Equal(["copy feat"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void Clicked_multi_remote_label_gets_one_item_per_remote()
+    {
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(Deco(DecorationType.RemoteBranch, "feat", false, ["origin", "fork"])), a);
+
+        Assert.Equal(["Copy origin/feat", "Copy fork/feat", "Copy"], Headers(items).TakeLast(3));
+        Assert.DoesNotContain("Copy branch name", Headers(items));
+        Click(Item(items, "Copy origin/feat"));
+        Click(Item(items, "Copy fork/feat"));
+        Assert.Equal(["copy origin/feat", "copy fork/feat"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void Clicked_tag_label_gets_direct_copy_tag_name()
+    {
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(Deco(DecorationType.Tag, "v1")), a);
+
+        Assert.Equal(["Copy tag name", "Copy"], Headers(items).TakeLast(2));
+        Click(Item(items, "Copy tag name"));
+        Assert.Equal(["copy v1"], a.Calls);
+    }
+
+    [AvaloniaFact]
+    public void Row_click_and_head_label_get_no_direct_copy_item()
+    {
+        var head = Deco(DecorationType.Head, "HEAD");
+        Assert.Empty(GraphContextMenu.ClickedRefs(head));
+        Assert.Empty(GraphContextMenu.ClickedRefs(null));
+
+        var row = Deco(DecorationType.LocalBranch, "main", true, ["origin"]);
+        var targets = new[]
+        {
+            Target(Refs(row)),
+            new GraphMenuTarget(Sha, Refs(row, head), "develop", ["origin"], [], GraphContextMenu.ClickedRefs(head)),
+        };
+        foreach (var t in targets)
+        {
+            var headers = Headers(GraphContextMenu.Build(t, new RecordingActions()));
+            Assert.DoesNotContain(headers, h => h.StartsWith("Copy ", StringComparison.Ordinal));
+            Assert.Single(headers, "Copy");
+        }
+    }
+
+    [AvaloniaFact]
+    public void Long_remote_names_are_trimmed_with_tooltip()
+    {
+        var name = new string('a', BranchMenu.MenuNameMaxChars + 10);
+        var a = new RecordingActions();
+        var items = GraphContextMenu.Build(ClickedTarget(Deco(DecorationType.RemoteBranch, name, false, ["origin", "fork"])), a);
+
+        var full = $"origin/{name}";
+        var leaf = Item(items, $"Copy {BranchMenu.TruncateBranchLabelForMenu(full)}");
+        Assert.NotEqual($"Copy {full}", leaf.Header?.ToString());
+        Assert.Equal(full, ToolTip.GetTip(leaf));
+        Click(leaf);
+        Assert.Equal([$"copy {full}"], a.Calls);
     }
 
     [AvaloniaFact]
@@ -491,7 +679,7 @@ public sealed class GraphContextMenuTests
         sub.IsSubMenuOpen = true;
         await GraphContextMenu.LoadDivergenceAsync(sub, refs[0], a);
 
-        Assert.Equal(["Checkout main", "Push 2 commit(s) to origin", "Push and create pull request…", "Rename…", "Delete local…", "origin/main", "Copy name"],
+        Assert.Equal(["Checkout main", "Push 2 commit(s) to origin", "Push and create pull request…", "Rename…", "Delete local…", "origin/main", "Copy branch name"],
             Headers(Children(sub)));
         Assert.Equal(["Merge into develop", "Delete…"], Headers(Children(Item(Children(sub), "origin/main"))));
     }

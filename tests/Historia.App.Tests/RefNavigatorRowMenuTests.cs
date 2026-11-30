@@ -182,6 +182,77 @@ public sealed class RefNavigatorRowMenuTests
     }
 
     [AvaloniaFact]
+    public void A_tag_a_remote_holds_elsewhere_shows_in_warning_and_its_menu_leads_with_the_replacement()
+    {
+        using var host = new RefNavigatorTestHost(configureRepo: git => git(["tag", "v1"]));
+        host.ExpandAllSections();
+        var requests = new List<RepoNetworkRequest>();
+        host.Services.GetRequiredService<IRepoActionBus>().NetworkActionRequested += (_, r) => requests.Add(r);
+
+        host.Context.State.RecordTagFetch("origin", ["v1"]);
+        host.Settle();
+
+        var row = RowWith(host.SectionLists()[2], r => r is RefTagRowViewModel);
+        Assert.Equal("v1 — differs from origin", ToolTip.GetTip(row)?.ToString());
+        Assert.Contains(row.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "v1" && t.Classes.Contains("warning"));
+        var menu = Assert.IsType<ContextMenu>(row.ContextMenu);
+        menu.Open(row);
+        Dispatcher.UIThread.RunJobs();
+        var items = Snapshot(menu.GetRealizedContainers().OfType<MenuItem>());
+        menu.Close();
+
+        Assert.Equal(["Replace with remote", "-", "Push v1 to origin", "-", "Delete tag v1"], items.Select(i => i.Header));
+        items[0].Command!.Execute(items[0].Parameter);
+
+        var request = Assert.Single(requests);
+        Assert.Equal(RepoNetworkAction.ReplaceTags, request.Action);
+        Assert.Equal("origin", request.Remote);
+        Assert.Equal("v1", request.Tag);
+        Assert.Same(host.Context, request.Repo);
+    }
+
+    [AvaloniaFact]
+    public void The_tag_remote_row_shows_its_marker_and_a_sync_button_while_its_tags_differ()
+    {
+        using var host = new RefNavigatorTestHost(configureRepo: git => git(["tag", "v1"]));
+        host.ExpandAllSections();
+        var requests = new List<RepoNetworkRequest>();
+        host.Services.GetRequiredService<IRepoActionBus>().NetworkActionRequested += (_, r) => requests.Add(r);
+
+        Control OriginRow() => RowWith(host.SectionLists()[1], r => r is RefFolderRowViewModel { IsRemoteRoot: true, Segment: "origin" });
+        Button Sync() => OriginRow().GetVisualDescendants().OfType<Button>()
+            .Single(b => ToolTip.GetTip(b)?.ToString() == "Sync tags from origin");
+        Control Marker() => OriginRow().GetVisualDescendants().OfType<Panel>()
+            .Single(p => ToolTip.GetTip(p)?.ToString() == "Tags are fetched from this remote");
+
+        Assert.True(Marker().IsVisible);
+        Assert.False(Sync().IsVisible);
+        Assert.DoesNotContain(host.SectionHeaders()[2].GetVisualDescendants().OfType<Button>(),
+            b => ToolTip.GetTip(b)?.ToString() == "Refresh from remote");
+
+        host.Context.State.RecordTagFetch("origin", ["v1"]);
+        host.Settle();
+
+        var button = Sync();
+        Assert.True(button.IsVisible);
+        var folder = (RefFolderRowViewModel)OriginRow().DataContext!;
+        PointerPressedEventArgs Press(Control source) => new(source, new Pointer(1, PointerType.Mouse, true), source, new Point(5, 5), 0,
+            new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None);
+        button.RaiseEvent(Press(button));
+        Assert.Equal(folder.IsOpen, ((RefFolderRowViewModel)OriginRow().DataContext!).IsOpen);
+
+        button.Command!.Execute(null);
+        var request = Assert.Single(requests);
+        Assert.Equal(RepoNetworkAction.SyncTags, request.Action);
+        Assert.Equal("origin", request.Remote);
+        Assert.Same(host.Context, request.Repo);
+
+        host.Context.State.ForgetDivergentTags("origin", ["v1"]);
+        host.Settle();
+        Assert.False(Sync().IsVisible);
+    }
+
+    [AvaloniaFact]
     public void A_stash_rows_menu_offers_its_four_actions_bound_to_the_navigators_commands()
     {
         var id = new GitObjectId(new string('a', 40));

@@ -15,6 +15,13 @@
     <BaseIntermediateOutputPath>$(RepoRoot)obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
   </PropertyGroup>
 
+  <!-- A warning fails the build, and every project records the exact package versions it
+       restores (packages.lock.json) so a transitive update never arrives unseen. -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
   <!-- The version comes from the nearest v* git tag. -->
   <PropertyGroup>
     <MinVerTagPrefix>v</MinVerTagPrefix>

@@ -354,27 +354,70 @@ public sealed partial class GitGateway(
             return;
         }
 
+        // Tags come from one remote per repository. Every other remote is fetched with --no-tags,
+        // so it neither brings tags nor, by git's tag following, adds the ones its commits carry.
+        var isTagRemote = await IsTagRemoteAsync(remote, ct).ConfigureAwait(false);
+
         var args = new List<string> { "fetch", "--progress", remote };
         if (options.Prune) args.Add("--prune");
         args.AddRange(options.ReplaceTags.Select(ForcedTagRefSpec));
-        if (!options.Tags)
+        if (options.ReplaceAllTags)
+            args.Add(AllTagsRefSpec);
+        // Trap: fetch.prune / remote.<name>.prune in git config prune as if --prune were passed, and
+        // tags named by an explicit refspec are pruned with the rest, so a tag replace would delete
+        // every local tag the remote lacks. The confirm promises those are kept, so a tag replace
+        // prunes only when the caller asked for it with Prune.
+        if (!options.Prune && (options.ReplaceAllTags || options.ReplaceTags.Count > 0))
+            args.Add("--no-prune");
+        if (!isTagRemote)
+            args.Add("--no-tags");
+
+        if (!options.Tags || !isTagRemote || options.ReplaceAllTags)
         {
             await RunNetworkAsync(args, "Fetch", SelfOperationKind.GitDirectoryOnly, remote, progress, ct, options.Background).ConfigureAwait(false);
+            if (options.ReplaceAllTags)
+                context.State.ClearDivergentTags();
+            else
+                ForgetReplacedTags(remote, options);
             return;
         }
 
         try
         {
             await RunNetworkAsync([.. args, "--tags"], "Fetch", SelfOperationKind.GitDirectoryOnly, remote, progress, ct, options.Background).ConfigureAwait(false);
+            if (await IsTagRemoteAsync(remote, ct).ConfigureAwait(false))
+                context.State.RecordTagFetch(remote, []);
+            ForgetReplacedTags(remote, options);
         }
         catch (HistoriaGitException ex) when (ex.Kind == GitErrorKind.TagConflict)
         {
+            // An empty list would read as "every tag matched", so a conflict whose tags could not
+            // be named records nothing.
+            var refused = GitErrorClassifier.ClobberedTags(ex.Details);
+            if (refused.Count > 0 && await IsTagRemoteAsync(remote, ct).ConfigureAwait(false))
+                context.State.RecordTagFetch(remote, refused);
+
             // Git applies a fetch's ref updates together, so one refused tag also holds back every
             // branch. Fetching again without --tags lands the branches; the tag is still reported.
             await RunNetworkAsync(args, "Fetch", SelfOperationKind.GitDirectoryOnly, remote, progress, ct, options.Background).ConfigureAwait(false);
             throw;
         }
     }
+
+    // Read again once the fetch has finished: the tag remote can change while a fetch of the old one
+    // is in flight ("Use for tags" does not wait for auto-fetch), and its result must not be
+    // recorded against a remote that no longer brings tags.
+    private async Task<bool> IsTagRemoteAsync(string remote, CancellationToken ct)
+        => string.Equals(await TagRemote.ForAsync(context, repoLayout, ct).ConfigureAwait(false), remote, StringComparison.Ordinal);
+
+    private void ForgetReplacedTags(string remote, GitFetchOptions options)
+    {
+        if (options.ReplaceTags.Count > 0)
+            context.State.ForgetDivergentTags(remote, options.ReplaceTags);
+    }
+
+    /// <summary>The refspec that overwrites every local tag the remote has with its copy.</summary>
+    internal const string AllTagsRefSpec = "+refs/tags/*:refs/tags/*";
 
     /// <summary>The refspec that overwrites local tag <paramref name="tag"/> with the remote's.</summary>
     internal static string ForcedTagRefSpec(string tag) => "+" + TagRefSpec(tag);
@@ -395,9 +438,14 @@ public sealed partial class GitGateway(
     // with another write surfaces naturally as Git's own index lock error.
     public async Task PullAsync(string remote, string branch, GitPullOptions options, IProgress<GitProgress>? progress, CancellationToken ct = default)
     {
+        await ThreadHop.LeaveUiThreadAsync();
+
         var args = new List<string> { "pull", "--progress" };
         args.Add(options.Rebase ? "--rebase" : "--no-rebase");
         if (options.Prune) args.Add("--prune");
+        // A pull's fetch follows tags too; only the tag remote may bring them.
+        if (!string.Equals(await TagRemote.ForAsync(context, repoLayout, ct).ConfigureAwait(false), remote, StringComparison.Ordinal))
+            args.Add("--no-tags");
         if (options.AllowUnrelatedHistories) args.Add("--allow-unrelated-histories");
         args.Add(remote);
         args.Add(branch);

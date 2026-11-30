@@ -214,6 +214,69 @@ public class TerminalSessionTests
     }
 
     [Fact]
+    public void BufferView_IsWrapped_TrueForSoftWrappedRow()
+    {
+        using var session = NewSession(out var pty);
+        pty.EmitOutput(new string('x', 100) + "\r\nnext\r\n");
+
+        var wrapped = session.ReadBuffer(v => (v.IsWrapped(0), v.IsWrapped(1), v.IsWrapped(2), v.IsWrapped(-1), v.IsWrapped(9999)));
+        Assert.Equal((false, true, false, false, false), wrapped);
+    }
+
+    [Fact]
+    public void BufferView_TrimmedLines_GrowsWhenScrollbackOverflows()
+    {
+        using var session = NewSession(out var pty, scrollback: 10);
+        Assert.Equal(0, session.ReadBuffer(v => v.TrimmedLines));
+
+        for (var i = 0; i < 100; i++)
+            pty.EmitOutput($"line {i}\r\n");
+
+        var (trimmed, total, first) = session.ReadBuffer(v => (v.TrimmedLines, v.TotalLines, v.GetLineText(0)));
+        // 100 printed lines plus the cursor's own line, minus what the ring still holds.
+        Assert.Equal(101 - total, trimmed);
+        Assert.True(trimmed > 0);
+        // Absolute line 0 is the stable line "trimmed", i.e. the line printed after the dropped ones.
+        Assert.Equal($"line {trimmed}", first);
+
+        var before = trimmed;
+        pty.EmitOutput("more\r\n");
+        Assert.Equal(before + 1, session.ReadBuffer(v => v.TrimmedLines));
+    }
+
+    [Theory]
+    [InlineData(19)]
+    [InlineData(30)]
+    public void BufferView_TrimmedLines_StaysExact_WhenAFullBufferChangesHeight(int rows)
+    {
+        using var session = NewSession(out var pty, scrollback: 10);
+        for (var i = 0; i < 100; i++)
+            pty.EmitOutput($"line {i}\r\n");
+
+        session.Resize(80, rows);
+
+        // Absolute line 0 is still the stable line TrimmedLines: a height change that drops lines
+        // from a full ring counts them, so stable positions keep naming the same text.
+        var (trimmed, first) = session.ReadBuffer(v => (v.TrimmedLines, v.GetLineText(0)));
+        Assert.Equal($"line {trimmed}", first);
+    }
+
+    [Fact]
+    public void BufferView_TrimmedLines_IsZeroInAlternateBuffer()
+    {
+        using var session = NewSession(out var pty, scrollback: 10);
+        for (var i = 0; i < 100; i++)
+            pty.EmitOutput($"line {i}\r\n");
+        pty.EmitOutput("\x1b[?1049h");
+
+        Assert.True(session.ReadBuffer(v => v.IsAlternateBuffer));
+        Assert.Equal(0, session.ReadBuffer(v => v.TrimmedLines));
+
+        pty.EmitOutput("\x1b[?1049l");
+        Assert.True(session.ReadBuffer(v => v.TrimmedLines) > 0);
+    }
+
+    [Fact]
     public void Resize_ForwardsToPty()
     {
         using var session = NewSession(out var pty);

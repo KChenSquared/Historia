@@ -368,10 +368,15 @@ public sealed class FakeDialogService : IDialogService
         return Task.FromResult(_destructiveConfirms.Count > 0 && _destructiveConfirms.Dequeue());
     }
 
+    /// <summary>Runs with the chooser's title just before it answers, so a test can change the
+    /// world while that dialog is "open".</summary>
+    public Action<string>? BeforeChoose { get; set; }
+
     public Task<int> ChooseAsync(string title, string message, IReadOnlyList<string> options,
         int defaultIndex = 0, int destructiveIndex = -1, DialogIcon icon = DialogIcon.None)
     {
         Calls.Add(new Call(nameof(ChooseAsync), title, message));
+        BeforeChoose?.Invoke(title);
         return Task.FromResult(_choices.Count > 0 ? _choices.Dequeue() : -1);
     }
 

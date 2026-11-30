@@ -35,6 +35,11 @@ public sealed record TagInfo
     public DateTimeOffset? TaggerWhen { get; init; }
 }
 
+/// <summary>One local tag that <paramref name="Remote"/> holds at a different commit.
+/// <paramref name="LocalTarget"/> is the local tag's commit as the first tag refresh after the
+/// divergence was recorded saw it; null until then.</summary>
+public sealed record TagDivergence(string Tag, string Remote, GitObjectId? LocalTarget);
+
 public sealed record RemoteInfo
 {
     public required string Name { get; init; }

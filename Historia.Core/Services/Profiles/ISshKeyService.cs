@@ -13,12 +13,14 @@ public sealed record SshKeyInfo(string PrivatePath, string PublicPath, string? P
 /// </summary>
 public interface ISshKeyService
 {
-    /// <summary>Where this profile's Historia-managed key pair lives (may not exist yet).</summary>
+    /// <summary>Where this profile's Historia-managed key pair lives (may not exist yet): the
+    /// machine data root, or the portable root for a key an earlier version generated there.</summary>
     SshKeyInfo PathsFor(Guid profileId);
 
-    /// <summary>Generate <c>id_ed25519</c> (+ <c>.pub</c>) under the profile's key folder,
-    /// overwriting any existing Historia-managed pair. Returns the new key info. Throws if
-    /// <c>ssh-keygen</c> is not on PATH.</summary>
+    /// <summary>Generate <c>id_ed25519</c> (+ <c>.pub</c>) under the profile's folder in the
+    /// machine data root, overwriting any existing pair there. A pair an earlier version left in
+    /// the portable root is never changed. Returns the new key info. Throws if <c>ssh-keygen</c>
+    /// is not on PATH.</summary>
     Task<SshKeyInfo> GenerateEd25519Async(Guid profileId, string comment, CancellationToken ct = default);
 
     /// <summary>Read the <c>.pub</c> contents for this profile's key, or null if absent.</summary>
@@ -28,10 +30,29 @@ public interface ISshKeyService
 /// <inheritdoc cref="ISshKeyService"/>
 public sealed class SshKeyService : ISshKeyService
 {
-    public SshKeyInfo PathsFor(Guid profileId)
+    private readonly Func<string> _machineKeys;
+    private readonly Func<string> _portableKeys;
+
+    public SshKeyService() : this(() => AppPaths.KeysDirectory, () => AppPaths.PortableKeysDirectory)
     {
-        var dir = Path.Combine(AppPaths.KeysDirectory, profileId.ToString("N"));
-        var priv = Path.Combine(dir, "id_ed25519");
+    }
+
+    /// <summary>Keys are generated under <paramref name="machineKeysDirectory"/>; a key an earlier
+    /// version generated under <paramref name="portableKeysDirectory"/> is still found there.</summary>
+    internal SshKeyService(string machineKeysDirectory, string portableKeysDirectory)
+        : this(() => machineKeysDirectory, () => portableKeysDirectory)
+    {
+    }
+
+    private SshKeyService(Func<string> machineKeys, Func<string> portableKeys)
+    {
+        _machineKeys = machineKeys;
+        _portableKeys = portableKeys;
+    }
+
+    private static SshKeyInfo Read(string keysDirectory, Guid profileId)
+    {
+        var priv = Path.Combine(keysDirectory, profileId.ToString("N"), "id_ed25519");
         var pub = priv + ".pub";
         string? pubText = null;
         try { if (File.Exists(pub)) pubText = File.ReadAllText(pub).Trim(); }
@@ -39,9 +60,22 @@ public sealed class SshKeyService : ISshKeyService
         return new SshKeyInfo(priv, pub, pubText);
     }
 
+    /// <summary>The machine-root pair when it exists, else a pair an earlier version left in the
+    /// portable root, else the machine-root location a new key would be written to.</summary>
+    public SshKeyInfo PathsFor(Guid profileId)
+    {
+        var machine = Read(_machineKeys(), profileId);
+        if (machine.Exists)
+            return machine;
+        var portable = Read(_portableKeys(), profileId);
+        return portable.Exists ? portable : machine;
+    }
+
     public async Task<SshKeyInfo> GenerateEd25519Async(Guid profileId, string comment, CancellationToken ct = default)
     {
-        var info = PathsFor(profileId);
+        // Always the machine root: a key in the portable root (which may be a synced folder) is
+        // left where it is, and only a pair in the machine root is replaced.
+        var info = Read(_machineKeys(), profileId);
         var dir = Path.GetDirectoryName(info.PrivatePath)!;
         Directory.CreateDirectory(dir);
 

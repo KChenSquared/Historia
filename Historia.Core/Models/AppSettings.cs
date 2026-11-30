@@ -7,12 +7,12 @@ namespace Historia.Models;
 /// </summary>
 public sealed record AppSettings
 {
-    /// <summary>Schema version for the migration pipeline. v2: graph columns;
-    /// v3: issue autolinks; v4: hidden Author/Date/SHA, session restore on, recents 30;
-    /// v5: multi-line tab strip; v6: persistent graph cache toggle; v7: graph
-    /// row hard cap; v8: local repo-state cache toggle; v9: terminal; v10: tab-width mode;
-    /// v11: custom-theme id; v12: splash-screen toggle.</summary>
-    public int SchemaVersion { get; init; } = 21;
+    /// <summary>The schema version this build reads and writes; the number of the last migration
+    /// in the settings migration pipeline.</summary>
+    public const int CurrentSchemaVersion = 24;
+
+    /// <summary>Schema version of the persisted file, used by the migration pipeline.</summary>
+    public int SchemaVersion { get; init; } = CurrentSchemaVersion;
 
     // ── Profile &amp; Identity ──
     /// <summary>the default profile — the clone-dialog pre-selection and what an opened

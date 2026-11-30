@@ -12,5 +12,8 @@ internal static class TestStateIsolation
     internal static void Initialize()
     {
         AppPaths.OverrideProcessForTesting(StateDirectory);
+
+        // Discard tests remove untracked files; they must not land in the developer's recycle bin.
+        AppContext.SetSwitch(RecycleBin.DeleteInsteadOfRecycleSwitch, true);
     }
 }

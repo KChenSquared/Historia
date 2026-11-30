@@ -19,6 +19,7 @@ public class DestructiveConfirmationTests
         "Historia.Core/Services/UI/IDialogService.cs",
         "Historia.App/Platform/AvaloniaDialogService.cs",
         "Historia.Core/ViewModels/Actions/UnsavedWorkPrompt.cs", // the multi-remedy form IDialogService.ChooseAsync documents; this file is its one caller
+        "Historia.Core/ViewModels/Actions/LongRunningGitPrompt.cs", // the multi-remedy chooser that offers to end a running git write on close, under the same contract
     };
 
     private static readonly (Regex pattern, string what)[] Forbidden =
@@ -90,16 +91,25 @@ public class DestructiveConfirmationTests
         (new(@"RemoveStaleLocksAsync\s*\(", RegexOptions.Compiled), "RemoveStaleLocksAsync"),
         (new(@"\.DeleteAiServiceAsync\s*\(", RegexOptions.Compiled), "DeleteAiServiceAsync"),
         (new(@"_cmdrPath\.Apply\s*\(", RegexOptions.Compiled), "cmdr PATH Apply"),
+        (new(@"\.EndAsync\s*\(", RegexOptions.Compiled), "IRunningGitWrites EndAsync"),
+        // A fetch that forces tag refspecs moves local tags. The lookahead skips `ReplaceTags =>`
+        // switch arms and `== ReplaceTags` comparisons, which only name the bus action.
+        (new(@"\bReplaceTags\s*=(?![=>])", RegexOptions.Compiled), "fetch with ReplaceTags"),
+        // Overwrites every local tag the remote has.
+        (new(@"\bReplaceAllTags\s*=(?![=>])", RegexOptions.Compiled), "fetch with ReplaceAllTags"),
         // Bounded lookahead (not a full parse) for the Force flag on the same statement, so a
         // plain push (no Force argument at all) never has to sit behind a confirm.
         (new(@"PushAsync\s*\([^;]{0,400}?Force", RegexOptions.Compiled | RegexOptions.Singleline), "force PushAsync"),
     };
 
-    /// <summary>Explicit, commented allowlist for a call site this scan would otherwise flag.
-    /// Empty today — every current call site above sits in a confirming method — kept as the
-    /// documented escape hatch, keyed by a short marker string unique to the
-    /// call site's surrounding text.</summary>
-    private static readonly string[] AllowlistMarkers = Array.Empty<string>();
+    /// <summary>Explicit, commented allowlist for a call site this scan would otherwise flag,
+    /// keyed by a short marker string unique to the call site's surrounding text.</summary>
+    private static readonly string[] AllowlistMarkers =
+    {
+        // Ending a running git write: the chooser with the warning icon, whose destructive option
+        // is the only way to the call, is the confirmation.
+        "chooser above is the confirmation",
+    };
 
     [Fact]
     public void Every_destructive_call_site_confirms_in_its_own_method()
@@ -198,6 +208,66 @@ public class DestructiveConfirmationTests
                     if (!await _dialogs.ConfirmDestructiveAsync("Reset", "Reset to HEAD", "Reset"))
                         return;
                     await _gateway.ResetAsync("HEAD", GitResetMode.Hard);
+                }
+            }
+            """;
+
+        Assert.Empty(FindUnconfirmedCallSites("Fixture.cs", fixture));
+    }
+
+    [Fact]
+    public void Scanner_reports_a_forced_tag_fetch_with_no_confirm()
+    {
+        const string fixture = """
+            public sealed class FixtureRunner
+            {
+                private async Task ReplaceAsync(string tag)
+                {
+                    await _gateway.FetchAsync("origin", new GitFetchOptions { ReplaceTags = [tag] }, null);
+                }
+            }
+            """;
+
+        var offenders = FindUnconfirmedCallSites("Fixture.cs", fixture);
+
+        Assert.Single(offenders);
+        Assert.Contains("fetch with ReplaceTags", offenders[0]);
+    }
+
+    [Fact]
+    public void Scanner_reports_a_fetch_of_every_tag_with_no_confirm()
+    {
+        const string fixture = """
+            public sealed class FixtureRunner
+            {
+                private async Task SyncAsync(string remote)
+                {
+                    await _gateway.FetchAsync(remote, new GitFetchOptions { ReplaceAllTags = true }, null);
+                }
+            }
+            """;
+
+        var offenders = FindUnconfirmedCallSites("Fixture.cs", fixture);
+
+        Assert.Single(offenders);
+        Assert.Contains("fetch with ReplaceAllTags", offenders[0]);
+    }
+
+    [Fact]
+    public void Scanner_ignores_a_ReplaceTags_action_name_that_forces_nothing()
+    {
+        const string fixture = """
+            public sealed class FixtureRunner
+            {
+                private static string OpLabel(RepoNetworkAction op) => op switch
+                {
+                    RepoNetworkAction.ReplaceTags => "Replace tags",
+                    _ => "Fetch",
+                };
+
+                private bool IsReplace(RepoNetworkRequest request)
+                {
+                    return request.Action == RepoNetworkAction.ReplaceTags;
                 }
             }
             """;
