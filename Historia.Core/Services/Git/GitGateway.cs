@@ -365,7 +365,8 @@ public sealed partial class GitGateway(
             args.Add(AllTagsRefSpec);
         // Trap: fetch.prune / remote.<name>.prune in git config prune as if --prune were passed, and
         // tags named by an explicit refspec are pruned with the rest, so a tag replace would delete
-        // every local tag the remote lacks. The confirm promises those are kept: never prune here.
+        // every local tag the remote lacks. The confirm promises those are kept, so a tag replace
+        // prunes only when the caller asked for it with Prune.
         if (!options.Prune && (options.ReplaceAllTags || options.ReplaceTags.Count > 0))
             args.Add("--no-prune");
         if (!isTagRemote)

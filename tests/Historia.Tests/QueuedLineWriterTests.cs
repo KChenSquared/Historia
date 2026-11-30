@@ -61,11 +61,35 @@ public sealed class QueuedLineWriterTests : IDisposable
         return lowest;
     }
 
-    /// <summary>Holds the writer of a memory test, so the test method keeps no local that would
-    /// keep it alive after <see cref="QueueRetained"/> has let it go.</summary>
+    /// <summary>Holds the writer of a memory test behind non-inlined members, so no frame that
+    /// measures the heap ever holds a reference to the writer itself: unoptimised (Debug) code keeps
+    /// every stack temporary alive until its method returns, and a temporary holding the writer
+    /// would keep it reachable after <see cref="QueueRetained"/> has let it go.</summary>
     private sealed class WriterBox(QueuedLineWriter writer)
     {
-        public QueuedLineWriter? Writer { get; set; } = writer;
+        private QueuedLineWriter? _writer = writer;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void Enqueue(string path, string line) => _writer!.Enqueue(path, line);
+
+        public long Backlog
+        {
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            get => _writer!.BacklogCharsForTesting;
+        }
+
+        public long Dropped
+        {
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            get => _writer!.DroppedForTesting;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void DisposeAndDrop()
+        {
+            _writer?.Dispose();
+            _writer = null;
+        }
     }
 
     /// <summary>What the stalled queue itself retains. The heap reading is process-wide, so work
@@ -80,8 +104,7 @@ public sealed class QueuedLineWriterTests : IDisposable
             return retained;
 
         release.Set();
-        box.Writer?.Dispose();
-        box.Writer = null;
+        box.DisposeAndDrop();
         var heldWithoutTheQueue = GC.GetTotalMemory(forceFullCollection: true) - before;
         return retained - Math.Max(0, heldWithoutTheQueue);
     }
@@ -227,19 +250,19 @@ public sealed class QueuedLineWriterTests : IDisposable
             p => new StallingStream(Append(p), release, entered)));
         try
         {
-            box.Writer!.Enqueue(path, "first");
+            box.Enqueue(path, "first");
             Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the writer thread never reached the sink");
 
             var before = GC.GetTotalMemory(forceFullCollection: true);
             // Each line is a fresh megacharacter string: kept whole, 100 of them would hold 200 MB.
             for (var i = 0; i < 100; i++)
-                box.Writer!.Enqueue(path, new string('x', 1_000_000));
+                box.Enqueue(path, new string('x', 1_000_000));
 
             // Every line is counted at its cut length, and a hundred of them fit under the cap.
             var cutLength = QueuedLineWriter.MaxLineChars + "… [984000 more characters not logged]".Length;
-            Assert.Equal(100L * cutLength, box.Writer!.BacklogCharsForTesting);
-            Assert.True(box.Writer!.BacklogCharsForTesting <= QueuedLineWriter.MaxBacklogChars);
-            Assert.Equal(0, box.Writer!.DroppedForTesting);
+            Assert.Equal(100L * cutLength, box.Backlog);
+            Assert.True(box.Backlog <= QueuedLineWriter.MaxBacklogChars);
+            Assert.Equal(0, box.Dropped);
 
             var retained = QueueRetained(before, 40L * 1024 * 1024, release, box);
 
@@ -248,7 +271,7 @@ public sealed class QueuedLineWriterTests : IDisposable
         finally
         {
             release.Set();
-            box.Writer?.Dispose();
+            box.DisposeAndDrop();
         }
 
         var lines = ReadShared(path);
@@ -266,7 +289,7 @@ public sealed class QueuedLineWriterTests : IDisposable
             p => new StallingStream(Append(p), release, entered)));
         try
         {
-            box.Writer!.Enqueue(path, "first");
+            box.Enqueue(path, "first");
             Assert.True(entered.Wait(TimeSpan.FromSeconds(10)), "the writer thread never reached the sink");
 
             var before = GC.GetTotalMemory(forceFullCollection: true);
@@ -275,14 +298,14 @@ public sealed class QueuedLineWriterTests : IDisposable
             const int lineChars = 15_000;
             const int lines = 1_000;
             for (var i = 0; i < lines; i++)
-                box.Writer!.Enqueue(path, new string('z', lineChars));
+                box.Enqueue(path, new string('z', lineChars));
 
             // The writer's own accounting is the exact guarantee: it holds no more than the cap and
             // refuses every line beyond it.
             var mostAccepted = (QueuedLineWriter.MaxBacklogChars + lineChars - 1) / lineChars;
-            Assert.True(box.Writer!.BacklogCharsForTesting <= QueuedLineWriter.MaxBacklogChars);
-            Assert.True(box.Writer!.DroppedForTesting >= lines - mostAccepted,
-                $"only {box.Writer!.DroppedForTesting} of {lines} lines were refused");
+            Assert.True(box.Backlog <= QueuedLineWriter.MaxBacklogChars);
+            Assert.True(box.Dropped >= lines - mostAccepted,
+                $"only {box.Dropped} of {lines} lines were refused");
 
             // The heap reading is a coarse guard against a second copy of the backlog that the
             // accounting would not see. The capped backlog is about 8 MB (4 M chars at 2 bytes) and
@@ -296,7 +319,7 @@ public sealed class QueuedLineWriterTests : IDisposable
         finally
         {
             release.Set();
-            box.Writer?.Dispose();
+            box.DisposeAndDrop();
         }
     }
 
